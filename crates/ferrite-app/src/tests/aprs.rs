@@ -251,6 +251,32 @@ fn ptt_on_aprs_slot_composes_and_ptt_sends() {
     a.app.key_up(Key::Ptt(1), a.t + 100, &a.s);
 }
 
+/// APRS-18.1 (ferrite#554): with the keypad locked, PTT on the APRS slot opens nothing (compose couldn't be used or
+/// left until unlocked); the locked toast instead, the screen kept, no voice. The pager slot's Pages the same.
+#[test]
+fn locked_ptt_on_aprs_slot_opens_nothing() {
+    for pager in [false, true] {
+        let mut a = A::new();
+        if pager {
+            a.app.set_pager(true);
+        } else {
+            a.mode(true);
+        }
+        a.app.active = 2;
+        a.app.open(crate::screens::nav::Dest::AprsHeard);
+        a.app.lock = Some(crate::settings::Lock::Keypad);
+        a.cmds();
+        let before = a.app.screen().name();
+        a.press(Key::Ptt(0), 100);
+        assert_eq!(a.app.screen().name(), before, "pager {pager}: the screen kept");
+        assert!(!a.cmds().iter().any(|c| matches!(c, RadioCmd::Transmit { on: true, .. })), "no voice");
+        // Unlocked, PTT opens it again (APRS-18, DEC-21).
+        a.app.lock = None;
+        a.press(Key::Ptt(0), 100);
+        assert_ne!(a.app.screen().name(), before, "pager {pager}: unlocked, PTT opens it");
+    }
+}
+
 /// Beacon mode and power (0 5 6 1, 0 5 6 3, APRS-17.1); a mode paused by the old "Beacon on/off" (decision 375
 /// removed it) reads as off.
 #[test]

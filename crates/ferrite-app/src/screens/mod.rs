@@ -118,13 +118,16 @@ use ferrite_ui::gfx::{Gfx as _, BG};
 use ferrite_ui::panel::Panel;
 use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
-pub use shared::{Cx, Hints};
+pub use shared::{Cx, HintList, Hints};
 
 /// SAFE-14's popup head: home keeps drawing under it (it lasts as long as PTT is held).
 pub(crate) const STUCK_HEAD: &[u8] = b"PTT stuck";
 
 /// Which screen is up, with its state. One variant per screen module.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// No `PartialEq` outside the tests (ferrite#470: the derived one was built twice, about 3 KB, for a handful of
+/// comparisons): compare a variant with `matches!`.
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq, Eq))]
 pub enum Screen {
     /// Home (chapter 6): stateless, so a plain variant.
     Home,
@@ -415,8 +418,16 @@ impl Screen {
         each!(self, s => s.render(app, lcd, cx))
     }
 
-    pub(crate) fn hints(self, app: &App) -> Hints {
-        each!(self, s => s.hints(app))
+    /// The hint bar's pairs (KEY-9): the screen's packed set, or the list the few screens that build theirs make.
+    pub(crate) fn hints(self, app: &App) -> HintList {
+        match self {
+            Screen::Home => home::Home.hint_list(app),
+            Screen::Entry(s) => s.hint_list(),
+            Screen::Text(s) => s.hint_list(app),
+            Screen::Compose(s) => s.hint_list(app),
+            Screen::Pin(s) => s.hint_list(),
+            _ => each!(self, s => s.hints(app)).list(),
+        }
     }
 }
 
@@ -439,8 +450,18 @@ impl App {
     /// Draws what changed since the last call: the status bar, the screen, then the hint bar or a toast.
     pub fn render(&mut self, lcd: &mut impl Panel, live: &LiveAll, dev: &Device, store: &impl ChannelStore) {
         // LINK-19's readback counts the redraws that changed something (what was drawn, as the regions record it).
+        // TX-12.6 (ferrite#549, a Discord report): keyed on the speaker mic, the screen is drawn once and then left
+        // still until the unkey. The panel bus's traffic (the meter, mic level and timeout bar redrawing) was heard
+        // as noise in the speaker mic's audio; the radio's own mic isn't affected.
+        let spk = live.tx.keyed && live.tx.mic_src == ferrite_core::msg::MIC_SRC_SPK;
+        if !spk {
+            self.tx_still = false;
+        } else if self.tx_still {
+            return;
+        }
         let before = (self.drawn.screen, self.drawn.sbar, self.drawn.hash, self.drawn.meter, self.toast.is_some());
         self.render_all(lcd, live, dev, store);
+        self.tx_still = spk;
         if before != (self.drawn.screen, self.drawn.sbar, self.drawn.hash, self.drawn.meter, self.toast.is_some()) {
             self.frames = self.frames.wrapping_add(1);
             self.drawn_at = self.now;

@@ -20,6 +20,7 @@ use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::{Channel, ChannelStore, FLAG_HIDDEN, MAX_CHANNELS, NO_ZONE, ZoneId};
 use crate::data::{Op, Pos, ZoneCfg};
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::local::LOCAL;
 use crate::slot::chan_label;
@@ -40,6 +41,8 @@ pub struct Zones {
     /// the zone editor (A12). One byte keeps the state six bytes.
     pub mode: u8,
 }
+
+crate::screens::shared::mix_fields!(Zones { cur, mode });
 
 impl Zones {
     pub fn new() -> Self {
@@ -218,6 +221,8 @@ pub(crate) enum Chip {
     Hidden,
 }
 
+crate::screens::shared::mix_variants!(Chip { Slot(n), Scan, Hidden });
+
 impl Chip {
     pub(crate) fn text(self) -> &'static str {
         match self {
@@ -235,6 +240,8 @@ pub(crate) struct ZoneRow {
     pub chips: [Option<Chip>; 3],
     pub count: u16,
 }
+
+crate::screens::shared::mix_fields!(ZoneRow { name, chips, count });
 
 impl ZoneRow {
     pub(crate) fn of(app: &App, store: &impl ChannelStore, z: ZoneId) -> ZoneRow {
@@ -340,6 +347,8 @@ pub(crate) struct PvRow {
     pub place: Buf<12>,
     pub freq: Buf<16>,
 }
+
+crate::screens::shared::mix_fields!(PvRow { name, place, freq });
 
 /// The preview of a zone or of Nearby: header (name in capitals, state), up to four rows, the footer, and whether
 /// the distance column shows (a row has a place).
@@ -565,7 +574,7 @@ impl App {
         }
         let dist = p.dist_col();
         for (i, r) in p.rows.iter().enumerate() {
-            if self.dirty(R_PV + 1 + i, Mix::new().any(&r).h(&dist).get()) {
+            if self.dirty(R_PV + 1 + i, Mix::new().h(&r).h(&dist).get()) {
                 pv_row_draw(lcd, PV_Y + PV_HEAD_H + i as i32 * PV_ROW_H, r.as_ref(), dist);
             }
         }
@@ -889,7 +898,7 @@ impl View for Zones {
             let r = ZoneRow::of(app, store, zid(store, i));
             let sel = !s.on_nearby() && i == cur.sel;
             let at = first + row;
-            if app.dirty(R_ROW + at, Mix::new().h(&2u8).any(&r).h(&sel).get()) {
+            if app.dirty(R_ROW + at, Mix::new().h(&2u8).h(&r).h(&sel).get()) {
                 zone_row(lcd, LIST_Y + at as i32 * ZROW_H, ZROW_H, &r, sel, app.cue());
             }
         });
@@ -917,9 +926,9 @@ impl View for Zones {
 
     fn hints(self, _: &App) -> Hints {
         match self.edit() {
-            Some(_) => Hints::new(&[(ARROWS_UD, "Move"), ("Knob", "Change"), ("#", "Reset")]),
-            None if self.on_nearby() => Hints::new(&[("OK", "Open"), ("#", "New"), ("BACK", "Back")]),
-            None => Hints::new(&[("OK", "Use"), ("ABC", "Edit"), ("#", "New")]), // KEY-9: three; \* still deletes (CHAN-12)
+            Some(_) => hints!(UD "Move", "Knob" "Change", "#" "Reset"),
+            None if self.on_nearby() => hints!("OK" "Open", "#" "New", "BACK" "Back"),
+            None => hints!("OK" "Use", "ABC" "Edit", "#" "New"), // KEY-9: three; \* still deletes (CHAN-12)
         }
     }
 }
@@ -956,9 +965,9 @@ fn accept(app: &mut App, store: &impl ChannelStore, z: ZoneId) {
         return if z == LOCAL && app.local.is_empty() {
             crate::local::refuse(app) // CHAN-34: no position, or none in range
         } else if app.zlen(store, z) == 0 {
-            app.show_toast(b"No channels", b"in this zone", false)
+            app.toast_t(b"No channels", txt!("in this zone"))
         } else {
-            app.show_toast(b"No channels", b"<18 MHz or hidden", false) // CHAN-26.1: below 18 MHz is HF mode's
+            app.toast_t(b"No channels", txt!("<18 MHz or hidden")) // CHAN-26.1: below 18 MHz is HF mode's
         };
     };
     let s = *app.slot(a);

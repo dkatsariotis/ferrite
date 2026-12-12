@@ -613,3 +613,30 @@ fn acars_3_1_slot_named_and_warned_outside_the_airband() {
     a.render();
     assert!(!a.line().contains("warn="), "in the airband: no warning: {}", a.line());
 }
+
+/// APRS-3.2's fix for the ACARS list (ferrite#574, Discord report on 0.9.12): opened empty, messages then heard one
+/// by one. The first ones clear "No messages yet" (it stayed under them), and the list, drawn a change at a time,
+/// is what it draws from scratch.
+#[test]
+fn acars_list_clears_the_empty_note() {
+    let mut app = App::new(crate::tests::set(), crate::tests::alert());
+    app.set.backlight = 0;
+    let s = Sample::blank();
+    let live = LiveAll::default();
+    let dev = Device::default();
+    app.tick(1000, &live, &s);
+    app.open(crate::screens::nav::Dest::Acars);
+    let mut fb = FrameBuffer::new();
+    app.render(&mut fb, &live, &dev, &s);
+    for n in 1..4 {
+        crate::acars::sample::feed(&s.acars, n, crate::acars::FREQS[0], 0);
+        app.tick(1000 + n as u32 * 100, &live, &s);
+        app.render(&mut fb, &live, &dev, &s);
+        let mut fresh = FrameBuffer::new();
+        app.drawn.screen = None;
+        app.drawn.sbar = None;
+        app.render(&mut fresh, &live, &dev, &s);
+        let diff = (0..fb.px.len()).filter(|&i| fb.px[i] != fresh.px[i]).count();
+        assert_eq!(diff, 0, "{n} heard: as drawn from scratch");
+    }
+}

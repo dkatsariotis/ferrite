@@ -16,6 +16,7 @@ use super::parts;
 use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::slot::{band_name, tone_text};
 use crate::{App, Screen};
@@ -103,6 +104,8 @@ enum Check {
     Warn,
     Fail,
 }
+
+crate::screens::shared::mix_enum!(Check);
 
 /// XB-2's checks, in order, with their text; the first failure is why # refuses.
 fn checks(app: &App, batt: u8, out: &mut [(Check, Buf<40>); 4]) -> Option<usize> {
@@ -353,9 +356,9 @@ impl View for Crossband {
 
     fn hints(self, app: &App) -> Hints {
         if running(app) {
-            Hints::new(&[("Any key", "Stop"), ("SIDE1", "Listen")])
+            hints!("Any key" "Stop", "SIDE1" "Listen")
         } else {
-            Hints::new(&[("Knob", "Change"), ("#", "Start"), ("BACK", "Back")])
+            hints!("Knob" "Change", "#" "Start", "BACK" "Back")
         }
     }
 }
@@ -429,7 +432,7 @@ fn render_start(s: Crossband, app: &mut App, lcd: &mut impl Panel, batt: u8) {
         let slot = if side == 0 { c.side1 } else { c.side2 };
         let foc = s.cell == side;
         let f = app.slot(slot).freq();
-        if app.dirty(2 + side as usize, Mix::new().h(&slot).h(&foc).h(&f).any(app.slot(slot).cfg()).get()) {
+        if app.dirty(2 + side as usize, Mix::new().h(&slot).h(&foc).h(&f).h(app.slot(slot).cfg()).get()) {
             let mut label = Buf::<8>::new();
             let _ = uwrite!(label, "Side {}", side + 1);
             let mut last = Buf::<16>::new();
@@ -453,7 +456,7 @@ fn render_start(s: Crossband, app: &mut App, lcd: &mut impl Panel, batt: u8) {
     // XB-2's pre-flight checks, then the button.
     let mut out = [(Check::Ok, Buf::new()); 4];
     let fail = checks(app, batt, &mut out);
-    if app.dirty(10, Mix::new().any(&out).get()) {
+    if app.dirty(10, Mix::new().h(&out).get()) {
         ferrite_ui::canvas::banded(lcd, 6, 187, 228, 74, BG, |lcd| {
             lcd.fill_r(6, 187, 228, 74, 3, SURFACE);
             for (i, (k, t)) in out.iter().enumerate() {
@@ -576,18 +579,15 @@ fn render_running(app: &mut App, lcd: &mut impl Panel, x: &XbLive) {
         });
     }
     // The last pass, or this pass's timeout (XB-9).
+    let v = cells(&c, x);
     let mut line = Buf::<40>::new();
     if passing {
         mmss(x.pass_s as u32, &mut line);
         line.push(b" / ");
         mmss(c.timeout_10s as u32 * 10, &mut line);
     } else if x.last_dir != 0 {
-        let mut a = Buf::<16>::new();
-        super::scan::ago(x.idle_s as u32 * 1000, &mut a);
-        if a.as_bytes() != b"now" {
-            a.push(b" ago");
-        }
-        let _ = uwrite!(line, ", {}, ", super::activity::txt(a.as_bytes()));
+        // the "Last pass" cell's "12 s ago"
+        let _ = uwrite!(line, ", {}, ", super::activity::txt(v[3].as_bytes()));
         // (the direction is drawn before it)
         mmss(x.pass_s as u32, &mut line);
     } else {
@@ -611,7 +611,6 @@ fn render_running(app: &mut App, lcd: &mut impl Panel, x: &XbLive) {
     }
     strip(app, lcd, 6, x, c.side1, c.side2, passing);
     // Four cells, each always in its place (XB-17): passes, duty, next ID, last pass ("now" while passing).
-    let v = cells(&c, x);
     let cells = CELLS.iter().zip(v.iter().map(|b| b.as_bytes()));
     for (i, (l, val)) in cells.enumerate() {
         let (col, row) = (i as i32 % 2, i as i32 / 2);

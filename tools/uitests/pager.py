@@ -53,3 +53,39 @@ def pager_names_on_the_rows(t):
         t.set("0 4 2 6", "Off")
         t.set("0 4 2 2", "Off")
         write([(0, b""), (1, b"")])
+
+
+def pager_gap(t):
+    """The `mcu` line's decoder_gap (DEC-7.2): the longest gap between the chip decoders' turns in the last 10 s window, ms."""
+    for line in t.r.ui_text(4).splitlines():
+        if line.startswith("mcu "):
+            for kv in line.split():
+                if kv.startswith("decoder_gap="):
+                    return int(kv.split("=", 1)[1])
+    return None
+
+
+@test("DEC-7.2", "DEC-23", where="radio", slow=True, pages=("Home",))
+def pager_reads_through_sounds(t):
+    """DEC-7.2: with Pager mode on, sounds (key beeps here, the message sound is the same wait) don't stop the
+    pager reading its modem: the longest gap between reads stays well inside the BK4829's 8-word FIFO (about 93 ms
+    at 1200 baud). Before, each key beep (30 ms, the beep, 30 ms) and the message sound (276 ms) stopped it, and
+    pages sent back to back lost words (a Discord report on 0.9.12). Needs no signal: it reads the gap the radio
+    measures."""
+    t.need(t.get("0 4 2 2") == "Off", "Pager mode is on already")
+    beep = t.get("0 7 5 1")
+    try:
+        t.set("0 7 5 1", "On")
+        t.set("0 4 2 2", "On")
+        t.home()
+        # two whole 10 s windows of key beeps (MENU opens the menu with a beep, EXIT leaves it with another)
+        end = time.time() + 21
+        while time.time() < end:
+            t.keys("MENU", settle=0.3)
+            t.keys("EXIT", settle=0.3)
+        gap = pager_gap(t)
+        t.check(gap is not None and 0 < gap < 60, "the decoders' longest gap between turns, Pager mode on, key beeps playing (ms)", gap)
+    finally:
+        t.set("0 4 2 2", "Off")
+        t.set("0 7 5 1", beep or "On")
+        t.home()

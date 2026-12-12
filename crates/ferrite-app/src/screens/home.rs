@@ -4,8 +4,9 @@
 
 use super::nav::Dest;
 use super::shared::*;
-use super::{Cx, Hints, View};
+use super::{Cx, HintList, Hints, View};
 use crate::chan::{ChannelStore, ZoneId};
+use crate::hints;
 use crate::local::LOCAL;
 use crate::data::Data;
 use crate::keys::{KeyEvent, Press};
@@ -227,7 +228,7 @@ impl App {
         let s = self.active;
         let lv = &live.slots[s as usize];
         let freq = self.shown_freq(s, live);
-        if self.screen != Screen::Home || self.home_layout() > 1 || self.set.smeter_dbm || card_kind(self, s) != 0 {
+        if !matches!(self.screen, Screen::Home) || self.home_layout() > 1 || self.set.smeter_dbm || card_kind(self, s) != 0 {
             return None;
         }
         // keyed, waiting for the other band relay (WATCH-11), or a retune the radio hasn't confirmed yet
@@ -440,7 +441,7 @@ fn aprs_card(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, s: u8, y: i32
         let kiss = matches!(k.holder, Holder::Kiss | Holder::Pager);
         // KISS its frames; Tracker its interval and position source (APRS-29.2: no stations, it decodes nothing)
         let first = if kiss || tracker { k.line.as_bytes() } else { app.nothing_heard(data).as_bytes() };
-        if app.dirty(R_INFO + p, Mix::new().any(&k.rows[..2]).h(&k.rows_n.min(2)).h(&mt).h(&first).get()) {
+        if app.dirty(R_INFO + p, Mix::new().all(&k.rows[..2]).h(&k.rows_n.min(2)).h(&mt).h(&first).get()) {
             canvas::banded(lcd, 14, y + 52, 212, 34, SURFACE, |lcd| {
                 if k.rows_n == 0 || kiss || tracker {
                     w::field(lcd, 15, 211, y + 52, y + 69, y + 65, first, const { &w::st(&UI_12, SUB, SURFACE, Align::Left) });
@@ -468,7 +469,7 @@ fn aprs_card(app: &mut App, lcd: &mut impl Panel, data: &dyn Data, s: u8, y: i32
         let row3 = (!kiss && k.holder != Holder::Beacon && ft.is_empty() && k.rows_n > third).then(|| k.rows[third as usize]);
         // APRS-17.2.1, APRS-17.2.5: the beacon row, "no fix" in amber left of the power without a position.
         let bc = if k.bottom_warn { AMBER } else { SUB };
-        if app.dirty(R_SUB + p, Mix::new().h(&ft).h(&fc).any(&row3).h(&k.bottom).h(&bc).h(&k.fix_note).h(&k.power).get()) {
+        if app.dirty(R_SUB + p, Mix::new().h(&ft).h(&fc).h(&row3).h(&k.bottom).h(&bc).h(&k.fix_note).h(&k.power).get()) {
             canvas::banded(lcd, 14, y + 86, 212, 34, SURFACE, |lcd| {
                 match &row3 {
                     Some(r) => station_row(lcd, y + 86, r, false),
@@ -673,9 +674,9 @@ impl View for Home {
                     // receiver; # again sweeps (this view's # is the pause, not the quick help)
                     app.strip_paused = !app.strip_paused;
                     if app.strip_paused {
-                        app.show_toast(b"Scope paused", b"APRS, watch on", false);
+                        app.toast_t(b"Scope paused", txt!("APRS, watch on"));
                     } else {
-                        app.show_toast(b"Scope on", b"# pauses it", false);
+                        app.toast_t(b"Scope on", txt!("# pauses it"));
                     }
                 } else if app.watched_rx() {
                     // HOME-10, WATCH-6
@@ -733,9 +734,16 @@ impl View for Home {
         render(app, &mut canvas::direct(lcd), cx);
     }
 
-    fn hints(self, app: &App) -> Hints {
+    fn hints(self, _: &App) -> Hints {
+        Hints::NONE // built by hint_list (Screen::hints)
+    }
+}
+
+impl Home {
+    /// The hint bar (KEY-9): built at run time, so not a packed set ([`super::Screen::hints`]).
+    pub(crate) fn hint_list(self, app: &App) -> HintList {
         if app.locked() {
-            return Hints::new(&[("#", "Hold: unlock")]);
+            return hints!("#" "Hold: unlock").list();
         }
         let group = if app.slots[app.active as usize].on_channel() { "Zone" } else { "Band" };
         // MODE-5.1: in single + scope # is the strip's pause and says which way it goes
@@ -761,13 +769,13 @@ impl View for Home {
             } else {
                 ("Hold MENU", "APRS")
             };
-            return Hints::new(&[("ABC", "Next"), ok, third]); // the key as it is marked
+            return HintList::new(&[("ABC", "Next"), ok, third]); // the key as it is marked
         }
         let a = app.active;
         let group = if app.bcast_slot() == Some(a) && !app.slots[a as usize].on_channel() { "Seek" } else { group }; // BCR-25
         // HOME-10.1: hold ABC (the SLOT key, as marked), the slot's settings (EDIT-1, EDIT-2), where a tap's A·B·C
         // told nothing new
-        Hints::new(&[("Hold ABC", "Edit"), mid, (ARROWS_LR, group)])
+        HintList::new(&[("Hold ABC", "Edit"), mid, (ARROWS_LR, group)])
     }
 }
 
@@ -987,6 +995,12 @@ fn off_card(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>, s
     }
 }
 
+/// The green receive border (HOME-15.3, DEC-6.1.1), for the cards of both watch layouts: receiving, muted while
+/// receiving, or DTMF heard (DEC-6.1) or a tone hint (TSRCH-13) holding the state word while the squelch is open.
+pub(crate) fn rx_border(state: &str, squelch_open: bool) -> bool {
+    matches!(state, "RX" | "RX muted") || matches!(state, "DTMF" | "heard") && squelch_open
+}
+
 /// Card `s` of the cards layout: its frame when it changed, and every part of it that changed.
 fn draw_card(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>, s: u8) {
     let live = cx.live;
@@ -1005,7 +1019,7 @@ fn draw_card(app: &mut App, lcd: &mut canvas::Band, cx: &Cx<impl ChannelStore>, 
     let rxm = state == "RX muted";
     // DEC-6.1.1 (Discord report, Dec 4, 2026): DTMF heard (DEC-6.1) or a tone hint (TSRCH-13) takes the state word
     // while the slot still receives; the green border stays with the open squelch
-    let rx = state == "RX" || rxm || matches!(state, "DTMF" | "heard") && lv.squelch_open;
+    let rx = rx_border(state, lv.squelch_open);
     let border = if state == "TX" { RED } else if big { BLUE } else if rx { GREEN } else { LINE };
     let aprs = app.aprs_slot(s);
     let geom = Mix::new().h(&s).h(&y).h(&h).h(&kind).get() | 1;
@@ -1407,7 +1421,7 @@ pub(crate) fn copy_to_vfo(app: &mut App) {
     }
     (s.vfo, s.cfg, s.vfo_mode) = (c.rx, cfg, true);
     app.send_slot(a as u8);
-    app.show_toast(b"Copied to VFO", b"V/M: channel", false);
+    app.toast_t(b"Copied to VFO", txt!("V/M: channel"));
 }
 
 /// HOME-15.3: the word muted while receiving shows beside the RX tag.

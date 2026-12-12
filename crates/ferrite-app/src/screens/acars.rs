@@ -9,6 +9,7 @@ use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::acars::SLOT;
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::{App, Screen};
 use ferrite_core::acars::{data_kind, label, label_text, DataKind, Msg, CUT, GAP, NAK};
@@ -40,6 +41,8 @@ pub struct Acars {
     /// The airline table's rows ([`UNCHECKED`] until the first draw; 0: none).
     pub air: u16,
 }
+
+crate::screens::shared::mix_fields!(Acars { cur, detail, strip, line, air });
 
 /// ACARS-1: the list, on the newest message.
 pub fn open(_app: &mut App) -> Screen {
@@ -251,15 +254,13 @@ impl Acars {
                 compact: true,
                 ..Row2::default()
             };
-            if app.dirty(R_ROW + row, hash(&r) ^ top as u32) {
+            if app.dirty(R_ROW + row, Mix::new().h(&r).get() ^ top as u32) {
                 row2(lcd, top + row as i32 * ROW2C_H, &r, app.cue());
             }
         });
-        for i in rows..vis as usize {
-            if app.dirty(R_ROW + i, 1) {
-                lcd.fill(0, top + i as i32 * ROW2C_H, 240, ROW2C_H, BG);
-            }
-        }
+        // APRS-3.2's fix for this list too (ferrite#574): the empty note's blank rows cleared again when the first
+        // messages come, and the note drawn again when the list empties
+        app.rows_end_at(lcd, rows, vis, top, ROW2C_H);
         let more = self.cur.more(n, vis, rows, &keep);
         app.scroll_cue(lcd, (0, vis as usize), top, vis as i32 * ROW2C_H, more, self.cur.top as u32, vis as u32, shown as u32);
         if n == 0 {
@@ -550,12 +551,15 @@ impl View for Acars {
 
     fn hints(self, app: &App) -> Hints {
         if self.detail {
-            Hints::new(&[(ARROWS_LR, "Prev/next"), (ARROWS_UD, "Scroll"), ("BACK", "List")])
+            hints!(LR "Prev/next", UD "Scroll", "BACK" "List")
         } else {
             // three at most (KEY-9): *'s hint (text only, ACARS-4.2) gives way to the scan's (ACARS-12); the header
             // still says which messages are shown
-            let scan = if app.radio.acars_scan.is_some() { "Stop" } else { "Scan" };
-            Hints::new(&[("OK", "Open"), (ARROWS_LR, "Freq"), ("SIDE2", scan)])
+            if app.radio.acars_scan.is_some() {
+                hints!("OK" "Open", LR "Freq", "SIDE2" "Stop")
+            } else {
+                hints!("OK" "Open", LR "Freq", "SIDE2" "Scan")
+            }
         }
     }
 }

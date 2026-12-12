@@ -370,6 +370,8 @@ pub struct App {
     pub(crate) tx_cut: bool,
     /// SAFE-14: the "PTT stuck" popup has shown this power-on.
     pub(crate) stuck_shown: bool,
+    /// UPD-22 (ferrite#470): power on found no text pack; said by the first tick, when the clock is known.
+    pack_notice_due: bool,
     pub(crate) virtual_ptt: bool,
     /// CAL-20: About last drew the calibration as "Changed" (OK asks to use it as it is).
     pub(crate) cal_changed: bool,
@@ -394,6 +396,9 @@ pub struct App {
     pub(crate) cmd_by: u8,
     /// Redraws that changed something, and when the last was (the link's UI readback: LINK-19).
     pub(crate) frames: u32,
+    /// TX-12.6 (ferrite#549): a frame was drawn in this key-up on the speaker mic; the screen then stays still
+    /// until the unkey.
+    pub(crate) tx_still: bool,
     pub(crate) drawn_at: u32,
     pub(crate) local_ptt: u8,
     pub(crate) ptt_cut: u8,
@@ -571,6 +576,7 @@ impl App {
             remote_ended: None,
             tx_cut: false,
             stuck_shown: false,
+            pack_notice_due: false,
             virtual_ptt: false,
             cal_changed: false,
             rkeys: remote::RemoteKeys::default(),
@@ -581,6 +587,7 @@ impl App {
             cw_sent: 0,
             cmd_by: remote::BY_TERM,
             frames: 0,
+            tx_still: false,
             drawn_at: 0,
             local_ptt: 0,
             ptt_cut: 0,
@@ -774,7 +781,7 @@ impl App {
         }
     }
 
-    /// The next channel write for the store's owner (the Storage task; the simulator's store). Drained, like
+    /// The next channel write for the store's owner (the store writer; the simulator's store). Drained, like
     /// [`App::pop_cmd`], after every input.
     pub fn pop_write(&mut self) -> Option<ChanWrite> {
         self.write.take()
@@ -836,22 +843,6 @@ impl App {
                     self.send_slot(i as u8);
                 }
             }
-        }
-    }
-
-    /// A channel given another number by the terminal (TERM-14): the record moves, and slots on it and the home
-    /// channel go with it (CHAN-18), as the radio's editor does (EDIT-5).
-    #[cfg_attr(not(feature = "vt100"), allow(dead_code))] // the terminal pages' renumbering
-    pub(crate) fn renumber_channel(&mut self, c: chan::Channel, to: u16) {
-        let n = chan::Channel { num: to, ..c };
-        self.write(ChanWrite::Put { ch: n, from: Some(c.num) });
-        for s in self.slots.iter_mut() {
-            if s.ch.is_some_and(|o| o.num == c.num) {
-                s.ch = Some(n);
-            }
-        }
-        if self.set.home_ch == Some(c.num) {
-            self.set.home_ch = Some(to);
         }
     }
 
@@ -1189,6 +1180,7 @@ impl App {
     pub fn first_boot(&mut self) {
         self.go_home();
         self.screen = Screen::Setup(screens::setup::Setup::new(true));
+        self.pack_notice();
     }
 
     /// At power on, after the self-test: the PIN, if one is set (PIN-1, BOOT-13). Nothing reopens (as after a
@@ -1208,6 +1200,7 @@ impl App {
         } else {
             self.resume_tool();
         }
+        self.pack_notice();
     }
 
     /// BOOT-19: opens the tool due at power on, once, over home. One that refuses (Low Power Mode, PWR-24.4)
@@ -1255,6 +1248,12 @@ impl App {
         self.screen = Screen::Info(screens::info::Info { page: screens::info::Page::EmptyBattery });
     }
 
+    /// HF-19 (the cable log's `ui: hf on sent`): the UI's view of an HF start, as bits: 1 the load shown (asked
+    /// for, no end seen yet), 2 the last HF command was a sideband on the SI4732, 4 an SSB patch held.
+    pub fn hf_load_bits(&self) -> u8 {
+        (self.radio.hf_patch_at != 0) as u8 | (self.radio.hf_ssb as u8) << 1 | (self.radio.ssb_patch as u8) << 2
+    }
+
     /// At boot, an SSB patch in flash that matches no known stock version (D15): ask whether to use it,
     /// over whatever is up (after the PIN, if any).
     pub fn ssb_patch_found(&mut self) {
@@ -1288,6 +1287,7 @@ impl App {
         }
         let ask = screens::confirm::Ask::Reset { armed: false };
         self.screen = Screen::Confirm(screens::confirm::Confirm { ask, boot: true, since: 0 });
+        self.pack_notice();
     }
 
     /// A matrix code went down or up, mapped to a key or not: the key test shows it (KEY-2). The firmware calls
@@ -1409,6 +1409,11 @@ impl App {
             // ([`screens::hf::transmit`]), so the APRS slot's compose, the pager's Pages and a slot's scan
             // (paused, HF-6) are left alone. With C the active APRS slot, PTT A opened compose and left HF mode.
             let hf = screens::hf::in_hf(self);
+            // APRS-18.1 (Discord report, 0.9.12, ferrite#554): locked, a PTT on the APRS or pager slot opens nothing:
+            // compose or Pages couldn't be used or left until unlocked.
+            if !hf && self.locked() && self.aprs_slot(s) {
+                return self.locked_toast();
+            }
             if !hf && self.pager_on() && self.aprs_slot(s) {
                 return self.open(Dest::Pages); // DEC-21: PTT on the pager slot opens Pages, never transmits
             }
@@ -1480,6 +1485,9 @@ impl App {
     pub fn tick(&mut self, now: u32, live: &LiveAll, store: &impl ChannelStore) {
         self.radio.refusals_seen = live.tx.refusals; // TX-50
         self.tick_keys(now, store);
+        if core::mem::take(&mut self.pack_notice_due) {
+            self.show_toast(b"No text pack", b"reinstall the .ffw", false); // UPD-22
+        }
         crate::screens::scan::feed_range(self, store); // SCAN-27
         // Decision 333: the store keeps the member lists of the slots' zones (CHAN-36)
         store.slot_zones([self.slots[0].zone, self.slots[1].zone, self.slots[2].zone]);
@@ -1812,6 +1820,19 @@ impl App {
         self.keys.used(Key::Side(1));
         self.keys.used(Key::Side(2));
         self.show_toast(b"Locked:", b"hold # to unlock", false); // KEY-14
+    }
+
+    /// A toast whose body is in the text pack (UPD-22, ferrite#470): without the pack, the head alone. Heads, and
+    /// the bodies of safety and state toasts (locks, transmit, power), stay in the MCU's flash.
+    #[inline(never)]
+    pub(crate) fn toast_t(&mut self, head: &[u8], body: crate::text::Txt) {
+        self.show_toast(head, crate::text::load(body).as_bytes(), false);
+    }
+
+    /// UPD-22 (ferrite#470): at power on, a missing text pack is said once, so blank toast bodies and notes have a
+    /// reason; the self-test page names it too.
+    fn pack_notice(&mut self) {
+        self.pack_notice_due = !crate::text::present();
     }
 
     /// A toast from outside the app (the firmware's bring-up notice at boot).

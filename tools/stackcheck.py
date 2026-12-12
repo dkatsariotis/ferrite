@@ -10,9 +10,22 @@ their stack to whatever they preempt: the UI task's deepest draw among it. Since
 Each function's frame is read from its prologue (push, vpush, sub sp) and followed through its direct calls (bl,
 b.w); calls through pointers (a `dyn Panel`, a closure) are not, so a sum is a floor for those and, for paths that
 never run together, a ceiling. It prints each task's deepest path and the stack's room, and fails (exit 1) when:
+  - any task's deepest path (UI, Radio, input, DSP with SSTV's decoder in) is over the stack's room, on its own
+    (SAFE-8.1, SBAR-23: tx-bench's UI task, 37.7 KB through `store::make` against 29 KB, restarted at every
+    power-on with no fault line, Dec 10, 2026);
+  - `store::make`'s own frame passes STORE_MAKE_MAX: the store (18 KB) is made in place in its static, and a big
+    frame there means it is built on the stack again (that restart: a 30 KB frame);
   - the DSP task's path on every block of audio (no decoder or stream being changed) passes DSP_STEADY_MAX;
   - the DSP task's path while APRS's decoder is put in or taken out passes DSP_AFSK_SET_MAX.
 -v prints each path's functions.
+
+SAFE-8.6 (ferrite#477): the store's writes run in the main loop, between polls of the thread executor, and their
+flash wait (`thread_pause`) polls the tasks from inside. So it also fails when:
+  - the wait is reachable from anything but the main loop's store work: every function that reaches it by direct
+    calls must itself be reached from `main` by direct calls (a task, a handler or a function called through a
+    pointer that reaches it would poll the executor from inside a poll), and `store::work` must be on the way;
+  - the main loop's store path to the wait, plus the UI task's deepest polled inside it, passes the stack's room
+    less STORE_MARGIN.
 
 --nested adds the interrupt levels up (the review of Nov 29, 2026): every NVIC level preempts the ones below it
 at any depth, all on the one stack, so the worst case is the UI task's deepest path plus each level's (Radio 7,
@@ -33,6 +46,10 @@ TASKS = {
     "radio": "5tasks5radio11___task_task26___task_task_inner_function0E4poll",
     "input": "5tasks5input11___task_task26___task_task_inner_function0E4poll",
 }
+# SBAR-23: the store's making (`store::make`), whose frame stays small while the store is made in place in its
+# static (`FlashStore::init`); about 1.6 KB of small temporaries on Dec 10, 2026 (30 KB when it was built on the stack).
+STORE_MAKE = r"7ferrite5store4make$"
+STORE_MAKE_MAX = 3 * 1024
 # Paths that run only when a decoder or the PC's audio stream is changed, or for SSTV, ACARS and DSC alone.
 DSP_RARE = ["7Decoder3set", "8set_sstv", "9set_acars", "7set_dsc", "8set_afsk", "6Stream3set", "9push_sstv", "10push_acars", "8push_dsc"]
 
@@ -50,6 +67,13 @@ EXC_FRAME = 108
 # SAFE-8.3's floor (64 B, never to be used) plus calls through pointers the walk doesn't follow below a path: the
 # largest frames reached only that way are about 850 B (SatData::look, the terminal's sink), so 1 KB.
 NESTED_MARGIN = 64 + 1024
+# SAFE-8.6: the store's wait, the main loop's store work, and the nested poll inside the wait.
+PAUSE = "7ferrite12thread_pause"
+STORE_WORK = "7ferrite5store4work"
+NESTED_POLL = "10threadloop6Thread4poll"
+# The room the store's nested path leaves at least: SAFE-8.3's floor (64 B) and calls through pointers the walk
+# doesn't follow (as NESTED_MARGIN).
+STORE_MARGIN = 64 + 1024
 # Drawing paths that never run inside one another: a band's or a recording's drawing is offscreen or recorded, so
 # `region` never sends bands from inside one (canvas.rs: `region`, `Band::offscreen`, `Rec::rec`); `fresh`'s
 # recording replays into `band_rec` only after its drawing. Without these the UI's sum counts three 3.75 KB
@@ -131,6 +155,64 @@ def deepest(funcs, root, skip=(), not_under=None):
     return go(root, frozenset())
 
 
+def deepest_to(funcs, root, target):
+    """The deepest path from `root` to `target` (both frames in), or None when it doesn't reach it."""
+    memo, onpath = {}, set()
+
+    def go(a):
+        if a == target:
+            return funcs[a]["frame"], [a]
+        if a in memo:
+            return memo[a]
+        if a in onpath:
+            return None
+        onpath.add(a)
+        best = None
+        for t in funcs[a]["calls"]:
+            d = go(t)
+            if d and (best is None or d[0] > best[0]):
+                best = d
+        onpath.discard(a)
+        memo[a] = (funcs[a]["frame"] + best[0], [a] + best[1]) if best else None
+        return memo[a]
+
+    return go(root)
+
+
+def reaches(funcs, root):
+    """Every function reached from `root` by direct calls (itself included)."""
+    seen, todo = set(), [root]
+    while todo:
+        a = todo.pop()
+        if a not in seen:
+            seen.add(a)
+            todo.extend(funcs[a]["calls"])
+    return seen
+
+
+def pause_callers(funcs, pause, main):
+    """SAFE-8.6: the functions that reach the store's wait by direct calls but aren't reached from `main` that way
+    (a task's poll, a handler, a function called through a pointer): each would poll the executor inside a poll."""
+    callers = {a: set() for a in funcs}
+    for a, f in funcs.items():
+        for t in f["calls"]:
+            callers[t].add(a)
+    up, todo = set(), [pause]
+    while todo:
+        a = todo.pop()
+        if a not in up:
+            up.add(a)
+            todo.extend(callers[a])
+    from_main = set().union(*(reaches(funcs, m) for m in main))
+    above_main, todo = set(), list(main)  # the reset handler, which calls main
+    while todo:
+        a = todo.pop()
+        if a not in above_main:
+            above_main.add(a)
+            todo.extend(callers[a])
+    return up, [a for a in up if a not in from_main and a not in above_main]
+
+
 def short(name):
     name = re.sub(r"Cs[0-9A-Za-z]{11}_", "", name)
     return name if len(name) < 100 else "..." + name[-97:]
@@ -166,15 +248,63 @@ def main():
             for a in path:
                 print(f"      {funcs[a]['frame']:6d}  {short(funcs[a]['name'])}")
 
-    print(f"stack room {top - end} B (statics end 0x{end:08x})")
+    room = top - end
+    print(f"stack room {room} B (statics end 0x{end:08x})")
+    worst = {}
     for k in ("ui", "radio", "input"):
-        d, p = deepest(funcs, root[k])
-        show(f"{k} task, deepest", d, p)
+        worst[k] = deepest(funcs, root[k])
+        show(f"{k} task, deepest", *worst[k])
     steady = deepest(funcs, root["dsp"], DSP_RARE)
     show("dsp task, every block", *steady)
     afsk = deepest(funcs, root["dsp"], [s for s in DSP_RARE if s not in ("7Decoder3set", "8set_afsk")])
     show("dsp task, APRS decoder in or out", *afsk)
-    show("dsp task, deepest (SSTV's decoder in)", *deepest(funcs, root["dsp"]))
+    worst["dsp"] = deepest(funcs, root["dsp"])
+    show("dsp task, deepest (SSTV's decoder in)", *worst["dsp"])
+    # SAFE-8.1, SBAR-23: each task's deepest path on its own, `store::make` included, fits the stack.
+    for k, (d, p) in worst.items():
+        if d > room:
+            via = max(p, key=lambda a: funcs[a]["frame"])
+            fail.append(f"the {k} task's deepest path is {d} B, over the stack's room of {room} B (its biggest frame: {short(funcs[via]['name'])}, {funcs[via]['frame']} B)")
+    make = [a for a, f in funcs.items() if re.search(STORE_MAKE, f["name"])]
+    if not make:
+        fail.append("no store::make in the image: SBAR-23's check sees nothing (renamed?)")
+    else:
+        print(f"  {'store::make, its frame':34s} {funcs[make[0]]['frame']:6d} B")
+        if funcs[make[0]]["frame"] > STORE_MAKE_MAX:
+            fail.append(f"store::make's frame is {funcs[make[0]]['frame']} B (at most {STORE_MAKE_MAX}): the store is built on the stack, not in place (SBAR-23)")
+    # SAFE-8.6: the store's wait only from the main loop's store work, and its stack.
+    rt = [a for a, f in funcs.items() if f["name"] == "main"] + [a for a in [handler(funcs, "18___cortex_m_rt_main")] if a is not None]
+    pause = [a for a, f in funcs.items() if PAUSE in f["name"]]
+    work = [a for a, f in funcs.items() if STORE_WORK in f["name"]]
+    store_path = 0
+    flash_wait = [a for a, f in funcs.items() if re.search(r"13ferrite_store2io.*5Flash.*4wait", f["name"])]
+    if not pause and not flash_wait:
+        print("  store wait: none in this image (nothing waits on the chip: the bring-up build)")
+    elif not (pause and work and rt):
+        fail.append("no store wait, store work or main to check (SAFE-8.6: the names changed?)")
+    else:
+        up, bad = pause_callers(funcs, pause[0], rt)
+        if work[0] not in up:
+            fail.append("the store's work doesn't reach its wait: the check sees nothing (SAFE-8.6)")
+        for a in sorted(bad)[:8]:
+            fail.append(f"the store's wait is reachable from {short(funcs[a]['name'])}, not only the main loop's store work (SAFE-8.6)")
+        if len(bad) > 8:
+            fail.append(f"... and from {len(bad) - 8} more functions (SAFE-8.6)")
+        to_pause = deepest_to(funcs, work[0], pause[0])
+        polls = [a for a, f in funcs.items() if NESTED_POLL in f["name"]]
+        in_pause = deepest_to(funcs, pause[0], polls[0]) if polls else None
+        if to_pause and in_pause:
+            # main and the loop, the store's work down to the wait, the wait down to its poll, the executor's poll
+            store_path = sum(funcs[a]["frame"] for a in rt) + 16 + to_pause[0] - funcs[pause[0]]["frame"] + in_pause[0]
+            # as the line above (the nested sum leaves out bands never nested), less the store's making: it runs once,
+            # before the store exists, so never inside a store wait (a bench build builds it on a 29 KB frame)
+            ui = deepest(funcs, root["ui"], skip=("7ferrite5store4make",))
+            show("store wait: main + store path", store_path, to_pause[1] + in_pause[1][1:])
+            show("store wait + UI task, deepest", store_path + ui[0], ui[1])
+            if store_path + ui[0] > top - end - STORE_MARGIN:
+                fail.append(f"the store's path to its wait plus the UI task is {store_path + ui[0]} B, over the {top - end - STORE_MARGIN} B the stack has")
+        else:
+            fail.append("no path from the store's work to its wait's poll (SAFE-8.6)")
     if steady[0] > DSP_STEADY_MAX:
         fail.append(f"the DSP task's path on every block is {steady[0]} B (at most {DSP_STEADY_MAX})")
     if afsk[0] > DSP_AFSK_SET_MAX:
@@ -182,9 +312,9 @@ def main():
     if nested:
         print("nested interrupt levels (--nested):")
         ui = deepest(funcs, root["ui"], not_under=NOT_UNDER)
-        rt = [a for a, f in funcs.items() if f["name"] == "main"] + [a for a in [handler(funcs, "18___cortex_m_rt_main")] if a is not None]
-        base = sum(funcs[a]["frame"] for a in rt) + 16  # main, its loop and the thread executor's poll
-        show("thread: main + UI task", base + ui[0], ui[1])
+        # main, its loop and the thread executor's poll; or the store's work down to its wait's poll (SAFE-8.6)
+        base = max(sum(funcs[a]["frame"] for a in rt) + 16, store_path)
+        show("thread: main (+ store wait) + UI task", base + ui[0], ui[1])
         total, levels = base + ui[0], 0
         for label, hs in LEVELS:
             best = (0, [])

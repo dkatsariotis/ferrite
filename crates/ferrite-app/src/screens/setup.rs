@@ -13,6 +13,7 @@ use super::groups::set_extend;
 use super::shared::*;
 use super::{Cx, Hints, View};
 use crate::chan::ChannelStore;
+use crate::hints;
 use crate::keys::{KeyEvent, Press};
 use crate::settings::*;
 use crate::slot::Item;
@@ -88,10 +89,12 @@ const SAVE: [(&str, &str, crate::text::Txt); 4] = [
 ];
 /// Owner card fields.
 const OWNER: [&str; 3] = ["Name", "Phone", "E-mail"];
-/// Multi-tap letters per digit key (KEY-12); the digit itself comes last.
+/// The owner card's multi-tap letters per digit key (KEY-12); the digit itself comes last. The callsign's are text
+/// entry's station callsign layout (capitals, digits, - and /: SETUP-12).
 const TAPS: [&[u8]; 10] = [b" 0", b".-/@1", b"ABC2", b"DEF3", b"GHI4", b"JKL5", b"MNO6", b"PQRS7", b"TUV8", b"WXYZ9"];
-/// A second tap on the same key within this long picks the next letter.
-const TAP_MS: u32 = 1000;
+/// Text entry's layouts ([`super::text::legend`]): the digits, the station callsign's capitals.
+const DIGIT_KEYS: u8 = 2;
+const CALL_KEYS: u8 = 6;
 
 /// Flags.
 const FIRST: u8 = 1; // first boot: BACK on page 1 does nothing
@@ -104,7 +107,7 @@ pub struct Setup {
     pub page: u8,
     pub row: u8,
     flags: u8,
-    /// Multi-tap: the last key (digit + 1, 0 none), how many taps, and when (ms / 16, wrapping at 4 s).
+    /// Multi-tap: the last key (digit + 1, 0 none), the place on it of the letter typed, and when (ms / 16, wrapping at 4 s).
     tap_key: u8,
     tap_n: u8,
     tap_at: u8,
@@ -176,22 +179,16 @@ impl Setup {
     fn tap(self, app: &mut App, d: u8) {
         let owner = self.ask() == Ask::Owner;
         let now = (app.now / 16) as u8;
-        let again = self.tap_key == d + 1 && now.wrapping_sub(self.tap_at) as u32 * 16 < TAP_MS;
-        let mut set: &[u8] = TAPS[d as usize];
-        if !owner {
-            // Callsigns: capitals, digits, - and / only (SETUP-12).
-            set = match d {
-                0 => b"0",
-                1 => b"-/1",
-                _ => set,
-            };
-        }
+        let again = self.tap_key == d + 1 && now.wrapping_sub(self.tap_at) as u32 * 16 < super::text::TAP_MS;
         let digits = self.flags & DIGITS != 0;
-        let n = if again && !digits { (self.tap_n + 1) % set.len() as u8 } else { 0 };
-        let mut c = if digits { b'0' + d } else { set[n as usize] };
-        if self.flags & LOWER != 0 {
-            c = c.to_ascii_lowercase();
-        }
+        // Callsigns: capitals, digits, - and / only (SETUP-12).
+        let set = match (digits, owner) {
+            (true, _) => super::text::legend(DIGIT_KEYS, d),
+            (false, true) => TAPS[d as usize % 10],
+            (false, false) => super::text::legend(CALL_KEYS, d),
+        };
+        let lower = self.flags & LOWER != 0;
+        let (n, c) = super::text::letter(set, if again && !digits { self.tap_n as usize + 1 } else { 0 }, &|c| Some(if lower { c.to_ascii_lowercase() } else { c }));
         let ok = match (owner, again && !digits) {
             (false, true) => {
                 app.set.callsign.set_last(c);
@@ -438,7 +435,7 @@ impl View for Setup {
                 if cx.dev.gps == ferrite_core::msg::GpsState::Fix {
                     tz.push(b", GPS");
                 }
-                let vals: [&[u8]; 3] = [tz.as_bytes(), CLOCKS[s.clock as usize % 2].as_bytes(), UNITS[s.units as usize % 3].as_bytes()];
+                let vals: [&[u8]; 3] = [tz.as_bytes(), CLOCKS[s.clock as usize % 2].as_bytes(), UNITS.at(s.units as usize % 3).as_bytes()];
                 for (i, (name, v)) in ["Time zone", "Clock", "Units"].iter().zip(vals).enumerate() {
                     let f = self.row as usize == i;
                     if app.dirty(R_ROW + i, Mix::new().h(&v).h(&f).get()) {
@@ -452,10 +449,10 @@ impl View for Setup {
                     for i in 0..3 {
                         preview(lcd, 10 + 75 * i, 100, i as u8, layout == i as u8, row == 0);
                     }
-                    w::field(lcd, 10, 220, 196, 212, 208, LAYOUTS[layout as usize % 3].as_bytes(), const { &w::st(&UI_12, TEXT, BG, Align::Center) });
+                    w::field(lcd, 10, 220, 196, 212, 208, LAYOUTS.at(layout as usize % 3).as_bytes(), const { &w::st(&UI_12, TEXT, BG, Align::Center) });
                 }
                 if app.dirty(R_ROW + 1, Mix::new().h(&theme).h(&(row == 1)).get()) {
-                    choice(lcd, 222, 23, b"Theme", THEMES[theme as usize % THEMES.len()].as_bytes(), row == 1);
+                    choice(lcd, 222, 23, b"Theme", THEMES.at(theme as usize % THEMES.len()).as_bytes(), row == 1);
                 }
             }
             Ask::BatterySave => {
@@ -486,14 +483,14 @@ impl View for Setup {
 
     fn hints(self, _: &App) -> Hints {
         if self.flags & SINGLE != 0 {
-            Hints::new(&[("OK", "Done"), ("BACK", "Back")])
+            hints!("OK" "Done", "BACK" "Back")
         } else if self.page == LAST {
-            Hints::new(&[("OK", "Start"), ("BACK", "Previous")])
+            hints!("OK" "Start", "BACK" "Previous")
         } else if matches!(self.ask(), Ask::Callsign | Ask::Owner) {
             // KEY-12: where you type, # is the letters' mode, not Skip
-            Hints::new(&[("OK", "Next"), ("BACK", "Previous"), ("#", "Mode")])
+            hints!("OK" "Next", "BACK" "Previous", "#" "Mode")
         } else {
-            Hints::new(&[("OK", "Next"), ("BACK", "Previous"), ("#", "Skip")])
+            hints!("OK" "Next", "BACK" "Previous", "#" "Skip")
         }
     }
 }
@@ -515,7 +512,7 @@ fn summary(app: &App, n: u16) -> [Buf<32>; 7] {
     if s.clock_gps {
         v[3].push(b", from GPS");
     }
-    let _ = uwrite!(v[4], "{} \u{b7} {}", LAYOUTS[s.layout as usize % 3], THEMES[s.theme as usize % THEMES.len()]);
+    let _ = uwrite!(v[4], "{} \u{b7} {}", LAYOUTS.at(s.layout as usize % 3), THEMES.at(s.theme as usize % THEMES.len()));
     let mut bs = Buf::<16>::new();
     app.item_text(Item::BatterySave, true, &mut bs);
     v[5].set(bs.as_bytes());
@@ -566,14 +563,14 @@ impl Setup {
                 let st = *app.set;
                 let mut tz = Buf::<16>::new();
                 st.tz_text(&mut tz);
-                let vals: [&[u8]; 3] = [tz.as_bytes(), CLOCKS[st.clock as usize % 2].as_bytes(), UNITS[st.units as usize % 3].as_bytes()];
+                let vals: [&[u8]; 3] = [tz.as_bytes(), CLOCKS[st.clock as usize % 2].as_bytes(), UNITS.at(st.units as usize % 3).as_bytes()];
                 for (i, (name, v)) in ["Time zone", "Clock", "Units"].iter().zip(vals).enumerate() {
                     row(name.as_bytes(), v, self.row as usize == i);
                 }
             }
             Ask::Look => {
-                row(b"Home", LAYOUTS[app.set.layout as usize % 3].as_bytes(), self.row == 0);
-                row(b"Theme", THEMES[app.set.theme as usize % THEMES.len()].as_bytes(), self.row == 1);
+                row(b"Home", LAYOUTS.at(app.set.layout as usize % 3).as_bytes(), self.row == 0);
+                row(b"Theme", THEMES.at(app.set.theme as usize % THEMES.len()).as_bytes(), self.row == 1);
             }
             Ask::BatterySave => {
                 for (i, (name, on, _)) in SAVE.iter().enumerate() {
@@ -717,6 +714,6 @@ impl View for ExtendTx {
     }
 
     fn hints(self, _: &App) -> Hints {
-        Hints::new(&[("OK", "Turn on"), ("BACK", "Keep off")])
+        hints!("OK" "Turn on", "BACK" "Keep off")
     }
 }

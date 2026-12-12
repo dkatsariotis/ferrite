@@ -7,7 +7,7 @@ use ferrite_core::pagerrx::PagerRx;
 /// being read. Whether the modem is set up is the owner table's (TX-49.2).
 pub(super) struct PagerState {
     pub(super) baud: u16,
-    chip: Option<u8>,
+    pub(super) chip: Option<u8>,
     at: Option<(u8, Freq10)>,
     /// Words of this frame still to read, and when the last came (ms).
     left: u16,
@@ -33,7 +33,7 @@ impl Radio {
     /// and the modem set up again where the transmission ended. Pages go to the UI task as the DSP task's did
     /// ([`crate::tasks::dsp::PAGES`]).
     pub(super) fn pager_tick(&mut self, now: u32) {
-        #[cfg(feature = "bench")]
+        #[cfg(feature = "bench-extra")]
         if self.fsk.is_some() {
             return; // TERM-43: the bench's modem test has the modem meanwhile
         }
@@ -66,9 +66,7 @@ impl Radio {
         let flags = self.chip(n).interrupts();
         if flags & int::FSK_SYNC != 0 {
             // polarity: from the batch's idle codewords (PagerRx), not REG_0B (bench, Nov 24, 2026)
-            self.pager.rx.sync(|p| {
-                let _ = crate::tasks::dsp::PAGES.try_send(p);
-            });
+            self.pager.rx.sync(page_out);
             (self.pager.left, self.pager.last, self.pager.at_sync, self.pager.read) = (ferrite_core::pagerrx::FRAME_BYTES / 2, now, now, 0);
         }
         // the words due by now: a word is 16 bits; one more word's time in hand, so a word is whole in the FIFO
@@ -78,9 +76,7 @@ impl Radio {
             self.pager.left -= 1;
             self.pager.last = now;
             let w = self.chip(n).fsk_read();
-            self.pager.rx.word(w, |p| {
-                let _ = crate::tasks::dsp::PAGES.try_send(p);
-            });
+            self.pager.rx.word(w, page_out);
         }
         if self.pager.left > 0 && self.pager.rx.over() {
             // the transmission ended inside the frame (no sync where the next batch's belongs): receive off and on
@@ -103,7 +99,7 @@ impl Radio {
 
     /// TERM-43's `fsk` run ended (`fsk_stop`): its set-up and its `fsk off` left the modem as the pager didn't, so
     /// the pager sets it up again next tick (without this it stayed deaf until slot C retuned).
-    #[cfg(feature = "bench")]
+    #[cfg(feature = "bench-extra")]
     pub(super) fn pager_after_fsk(&mut self) {
         self.pager.left = 0;
         if let Some(n) = self.pager.chip {
@@ -133,8 +129,12 @@ impl Radio {
 
     /// The transmission ended: the page in progress to the UI task.
     fn pager_end(&mut self) {
-        self.pager.rx.end(|p| {
-            let _ = crate::tasks::dsp::PAGES.try_send(p);
-        });
+        self.pager.rx.end(page_out);
     }
+}
+
+/// A page decoded, to the UI task (dropped when its queue is full). One `fn`, not a closure per call: the decoder's
+/// code is built once for it, not once per call site (ferrite#470).
+fn page_out(p: ferrite_core::decoders::Page) {
+    let _ = crate::tasks::dsp::PAGES.try_send(p);
 }

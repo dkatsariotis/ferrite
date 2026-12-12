@@ -11,6 +11,12 @@ pub const BATCH_BYTES: u16 = 64;
 /// sync with no preamble before it quickly enough after a frame ends, bench Nov 24, 2026). The longest the modem
 /// takes (2048 bytes); [`PagerRx`] stops at the first missing sync, where the transmission ended.
 pub const FRAME_BYTES: u16 = BATCH_BYTES + 29 * (BATCH_BYTES + 4);
+
+/// DEC-7.2 (Discord report, 0.9.12): the longest the Radio task goes without reading the pager's words while it
+/// plays a sound (a page's message sound, a key beep), in ms. The BK4829's receive FIFO holds 8 words, about 93 ms
+/// at 1200 baud; waiting through a whole sound (the default message sound is 276 ms) overflowed it, so the pages
+/// after the one that chimed lost words or went missing when a network sent them back to back.
+pub const SOUND_READ_MS: u32 = 10;
 /// A sync codeword with more bits wrong than this isn't one.
 const SYNC_ERRS: u32 = 4;
 /// The sync codeword, as the modem's four sync bytes (byte 0 first on the air).

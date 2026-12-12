@@ -198,6 +198,22 @@ pub enum Dest {
     FinishUpdate,
 }
 
+// By hand: `mix_variants!`'s match of every variant built a jump table (+60 B); only five carry fields, and a
+// variant added with a field must be listed here (`variant` already tells the unit ones apart).
+impl crate::screens::shared::MixIn for Dest {
+    #[inline(never)]
+    fn mix(&self, m: crate::screens::shared::Mix) -> crate::screens::shared::Mix {
+        let m = m.n(crate::screens::shared::variant(self));
+        match self {
+            Dest::Entry(n) | Dest::Group(n) => m.h(n),
+            Dest::Value(i) => m.h(i),
+            Dest::Text(t) => m.h(t),
+            Dest::Sub(g, s) => m.h(g).h(s),
+            _ => m,
+        }
+    }
+}
+
 impl Dest {
     /// OK on a setting: tones have their own picker (A6), everything else the value editor (A5).
     pub fn value(item: Item) -> Dest {
@@ -506,14 +522,15 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
 /// A digit held on home: the shortcut runs at the long press, while still held; the release does nothing (HOME-8,
 /// KEY-3). No page during the hold: a popup in the middle names what ran.
 pub fn hold_digit(app: &mut App, d: u8, store: &impl ChannelStore) {
-    let (before, prev) = (app.screen, app.toast.map(|t| t.until));
+    // home is stateless: a shortcut that opens a screen changes the variant
+    let (before, prev) = (core::mem::discriminant(&app.screen), app.toast.map(|t| t.until));
     shortcut(app, d, store);
     // A popup in the middle names what ran: a toggle's own toast (with its new value) or an error moves there;
     // a shortcut that opens a screen gets just its name.
     match app.toast.filter(|t| !t.center && Some(t.until) != prev) {
         Some(t) => app.show_popup(t.head.as_bytes(), t.body.as_bytes()),
         // a confirm (hold 9's "Copy to VFO?", KEY-23) names itself: no popup over its title
-        None if app.screen != before && !matches!(app.screen, Screen::Confirm(_)) => {
+        None if core::mem::discriminant(&app.screen) != before && !matches!(app.screen, Screen::Confirm(_)) => {
             app.show_popup(super::shortcut::name(app, d).as_bytes(), b"")
         }
         None => {}
@@ -575,7 +592,7 @@ fn home_channel(app: &mut App, store: &impl ChannelStore) {
             crate::slot::chan_label(c.num, &mut l);
             app.show_toast(b"Home channel", l.as_bytes(), false);
         }
-        None => app.show_toast(b"No home channel", b"channel editor", false), // set with its Home field
+        None => app.toast_t(b"No home channel", txt!("channel editor")), // set with its Home field
     }
 }
 

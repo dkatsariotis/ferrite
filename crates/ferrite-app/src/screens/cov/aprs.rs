@@ -97,3 +97,26 @@ fn next_station_leaves_nothing_behind() {
         assert!(t.fb.px[a0..a1] == fresh.fb.px[a0..a1], "station {i} -> {}: the page differs from a fresh one", a.cur.sel);
     }
 }
+
+/// APRS-3, DISP-31 (ferrite#575): no station's rows reach the hint bar. A Message row that wrapped onto two lines
+/// at the foot of the page ran past the table's end into the hints, and the next station's page (shorter) left
+/// those pixels there: the hints don't change between stations, so they weren't drawn again. Every station page's
+/// bottom strip, from the table's end down, is the same as the shortest page's.
+#[test]
+fn no_station_reaches_the_hint_bar() {
+    let n = T::new().s.stations();
+    let strip = |i: u16| {
+        let mut t = T::new();
+        station(&mut t, i);
+        t.fb.px[298 * 240..320 * 240].to_vec()
+    };
+    let short = (0..n).min_by_key(|&i| {
+        let mut t = T::new();
+        station(&mut t, i);
+        t.app.drawn.table_end
+    });
+    let want = strip(short.unwrap());
+    for i in 0..n {
+        assert!(strip(i) == want, "station {i}: its rows reach the hint bar");
+    }
+}
