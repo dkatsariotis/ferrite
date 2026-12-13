@@ -3,7 +3,20 @@
 
 use super::*;
 use crate::screens::chedit::ChEdit;
+use crate::chan::{channel, ChanWrite, Channel, ChannelStore, NO_ZONE};
 use ferrite_core::freq::mhz;
+
+fn hf_channel(t: &mut T, num: u16) -> Channel {
+    let mut ch = channel(num, NO_ZONE, mhz(7) + 74_000, "HF memory", crate::slot::DEFAULT_CFG);
+    ch.cfg.mode = crate::screens::hf::AM;
+    t.s.apply(ChanWrite::Put { ch, from: None });
+    ch
+}
+
+fn stored_editor(t: &mut T, num: u16, cell: u8) {
+    t.app.screen = Screen::ChEdit(ChEdit::stored(cell, num).unwrap());
+    t.draw();
+}
 
 fn cell(t: &T) -> u8 {
     match t.screen() {
@@ -43,7 +56,7 @@ fn top_cells() {
     t.tap(Key::Menu);
     assert!(matches!(t.screen(), Screen::Text(_)), "{}", t.name());
     t.tap(Key::Exit);
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 2 });
+    t.app.screen = Screen::ChEdit(ChEdit::slot(2));
     t.tap(Key::Menu);
     assert!(matches!(t.screen(), Screen::Entry(_)), "{}", t.name());
 }
@@ -53,11 +66,11 @@ fn top_cells() {
 #[test]
 fn grid_cells() {
     let mut t = editor();
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 3 }); // Mode
+    t.app.screen = Screen::ChEdit(ChEdit::slot(3)); // Mode
     t.tap(Key::Menu);
     assert!(matches!(t.screen(), Screen::Value(_)), "{}", t.name());
     t.tap(Key::Exit);
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 13 }); // Number
+    t.app.screen = Screen::ChEdit(ChEdit::slot(13)); // Number
     t.draw();
     t.shows("Knob: to the next free number");
     t.tap(Key::Menu);
@@ -66,21 +79,21 @@ fn grid_cells() {
     t.tap(Key::Right);
     t.shows("Hold 0 on home tunes it");
     // Scan: a step, then # back to the default
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 10 });
+    t.app.screen = Screen::ChEdit(ChEdit::slot(10));
     t.knob(1);
     t.app.undo = None;
     t.tap(Key::Hash);
     let a = t.app.active;
     assert_eq!(t.app.slot(a).ch.unwrap().scan(), 0);
     // Squelch: a step, # back
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 8 });
+    t.app.screen = Screen::ChEdit(ChEdit::slot(8));
     t.knob(1);
     t.reads("hints \"Knob\" \"Change\" \"*\" \"Undo\" \"BACK\" \"Done\"");
     t.tap(Key::Hash);
     // receive only: power greyed, why in amber
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 12 });
+    t.app.screen = Screen::ChEdit(ChEdit::slot(12));
     t.knob(1);
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 7 }); // power
+    t.app.screen = Screen::ChEdit(ChEdit::slot(7)); // power
     t.draw();
     assert!(t.px(240, 262, ferrite_ui::gfx::AMBER) > 0, "the note in amber");
     t.shows("Power: this channel is RX only");
@@ -90,12 +103,12 @@ fn grid_cells() {
 #[test]
 fn renumber_home() {
     let mut t = editor();
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 14 }); // Home
+    t.app.screen = Screen::ChEdit(ChEdit::slot(14)); // Home
     t.knob(1);
     let a = t.app.active;
     let num = t.app.slot(a).ch.unwrap().num;
     assert_eq!(t.app.set.home_ch, Some(num));
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 13 });
+    t.app.screen = Screen::ChEdit(ChEdit::slot(13));
     t.knob(1);
     let new = t.app.slot(a).ch.unwrap().num;
     assert_ne!(new, num);
@@ -110,7 +123,7 @@ fn refused_change() {
     let mut c = t.app.slots[a].ch.unwrap();
     (c.rx, c.cfg.offset) = (mhz(64) + 1_000, -(mhz(1) as i32)); // TX across 64 MHz: the relay
     t.app.slots[a].ch = Some(c);
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 2 });
+    t.app.screen = Screen::ChEdit(ChEdit::slot(2));
     t.knob(1);
     assert!(!t.toast().is_empty(), "refused");
     assert_eq!(t.app.slots[a].ch.unwrap().rx, mhz(64) + 1_000, "unchanged");
@@ -135,7 +148,7 @@ fn cb_channel_mode_cycles() {
     let mut c = t.app.slots[a].ch.unwrap();
     (c.rx, c.cfg.offset, c.cfg.split, c.cfg.mode, c.cfg.narrow) = (mhz(27) + 18_500, 0, false, 0, false);
     t.app.slots[a].ch = Some(c);
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 3 }); // the grid's first cell: Mode
+    t.app.screen = Screen::ChEdit(ChEdit::slot(3)); // the grid's first cell: Mode
     let mut seen = std::vec::Vec::new();
     for _ in 0..3 {
         t.knob(1);
@@ -147,4 +160,123 @@ fn cb_channel_mode_cycles() {
     t.knob(-1);
     let g = t.app.slots[a].ch.unwrap().cfg;
     assert_eq!((g.mode, g.narrow), (1, true), "NFM, narrow");
+}
+
+/// Direct HF edit targets the record by number, does not touch slots or HF state, and never offers or performs Undo.
+#[test]
+fn stored_hf_edit_isolated_from_slots_and_undo() {
+    use crate::slot::Item;
+    let mut t = T::ready();
+    let num = 3700;
+    let ch = hf_channel(&mut t, num);
+    let active = t.app.active as usize;
+    let slot_before = (0..t.app.slots.len()).map(|i| (t.app.slots[i].vfo, t.app.slots[i].ch)).collect::<std::vec::Vec<_>>();
+    (t.app.set.hf.freq, t.app.set.hf.mode) = (mhz(5) + 25_000, crate::screens::hf::USB);
+    t.app.change(Item::Squelch, 1);
+    assert!(t.app.undo.is_some(), "a normal slot edit leaves its Undo pending");
+    let changed_slot_squelch = t.app.slots[active].cfg.squelch;
+    let _ = t.cmds();
+
+    stored_editor(&mut t, num, 11); // APRS flag, changed through ChField::change
+    assert_eq!(t.app.screen().name(), "Channel editor");
+    t.knob(1);
+    assert_ne!(t.s.get(num).unwrap().flags & crate::chan::FLAG_APRS, 0);
+    t.tap(Key::Star);
+    assert!(t.app.undo.is_some(), "direct * does not consume the unrelated Undo");
+    assert_eq!(t.app.slots[active].cfg.squelch, changed_slot_squelch);
+    assert_eq!(
+        (0..t.app.slots.len()).map(|i| (t.app.slots[i].vfo, t.app.slots[i].ch)).collect::<std::vec::Vec<_>>(),
+        slot_before
+    );
+    assert_eq!((t.app.set.hf.freq, t.app.set.hf.mode), (mhz(5) + 25_000, crate::screens::hf::USB));
+    assert!(!t.ui().contains("\"Undo\""), "direct editor has no Undo hint");
+    let cmds = t.cmds();
+    assert!(!cmds.iter().any(|c| matches!(c, ferrite_core::msg::RadioCmd::TuneSlot { .. } | ferrite_core::msg::RadioCmd::SlotParam { .. } | ferrite_core::msg::RadioCmd::Active(_) | ferrite_core::msg::RadioCmd::Hf { .. })), "{cmds:?}");
+    assert_eq!(t.s.get(num), Some(Channel { flags: ch.flags | crate::chan::FLAG_APRS, ..ch }));
+}
+
+/// The direct editor uses TextFor::Channel, writes only the selected record, and preserves normal channel naming.
+#[test]
+fn stored_hf_name_uses_channel_target() {
+    let mut t = T::new();
+    let num = 3701;
+    hf_channel(&mut t, num);
+    stored_editor(&mut t, num, 1);
+    t.tap(Key::Menu);
+    assert!(matches!(t.screen(), Screen::Text(_)));
+    t.app.text = ferrite_ui::text::Buf::from(b"Renamed HF");
+    t.tap(Key::Menu);
+    assert_eq!(t.s.get(num).unwrap().name(), b"Renamed HF");
+    assert!(t.app.slots.iter().all(|s| s.ch.is_none()), "no active-slot channel copy");
+}
+
+/// Stored-channel frequency entry carries its target, permits valid HF frequencies, validates bad ones, and never retunes.
+#[test]
+fn stored_hf_frequency_entry_is_targeted_and_validated() {
+    use crate::screens::entry::{Entry, EntryFor};
+    let mut t = T::new();
+    let num = 3702;
+    let old = hf_channel(&mut t, num);
+    stored_editor(&mut t, num, 2);
+    t.tap(Key::Menu);
+    let Screen::Entry(mut e) = t.screen() else { panic!("frequency entry") };
+    assert_eq!(e.stored_channel.map(|n| n.get() - 1), Some(num));
+    let invalid = Entry::with_freq(EntryFor::ChannelFreq, 10_000);
+    (e.buf, e.n, e.wide) = (invalid.buf, invalid.n, invalid.wide);
+    t.app.screen = Screen::Entry(e);
+    t.tap(Key::Menu);
+    assert_eq!(t.s.get(num), Some(old), "invalid RX leaves the record unchanged");
+    assert!(matches!(t.screen(), Screen::Entry(_)), "invalid input stays open");
+
+    let Screen::Entry(mut e) = t.screen() else { panic!("entry remains") };
+    let valid = Entry::with_freq(EntryFor::ChannelFreq, mhz(7) + 125_000);
+    (e.buf, e.n, e.wide) = (valid.buf, valid.n, valid.wide);
+    t.app.screen = Screen::Entry(e);
+    let hf = (t.app.set.hf.freq, t.app.set.hf.mode);
+    let _ = t.cmds();
+    t.tap(Key::Menu);
+    assert_eq!(t.s.get(num).unwrap().rx, mhz(7) + 125_000);
+    assert_eq!((t.app.set.hf.freq, t.app.set.hf.mode), hf);
+    assert!(t.app.slots.iter().all(|s| s.ch.is_none()));
+    let cmds = t.cmds();
+    assert!(!cmds.iter().any(|c| matches!(c, ferrite_core::msg::RadioCmd::TuneSlot { .. } | ferrite_core::msg::RadioCmd::SlotParam { .. } | ferrite_core::msg::RadioCmd::Active(_) | ferrite_core::msg::RadioCmd::Hf { .. })), "{cmds:?}");
+}
+
+/// Zone movement and renumbering use stored writes; a home-channel reference follows the new number.
+#[test]
+fn stored_hf_zone_and_renumber_preserve_home() {
+    let mut t = T::new();
+    let num = 3703;
+    hf_channel(&mut t, num);
+    stored_editor(&mut t, num, 0);
+    t.knob(1);
+    assert_eq!(t.s.get(num).unwrap().zone, 0);
+
+    stored_editor(&mut t, num, 14);
+    t.knob(1);
+    assert_eq!(t.app.set.home_ch, Some(num));
+    stored_editor(&mut t, num, 13);
+    t.app.knob(1, t.t, &t.s);
+    let write = t.app.pop_write().expect("renumber queues a channel write");
+    let ChanWrite::Put { ch, from: Some(old) } = write else { panic!("renumber must carry its old number: {write:?}") };
+    assert_eq!(old, num);
+    assert_ne!(ch.num, num);
+    t.s.apply(write);
+    assert_eq!(t.s.get(ch.num), Some(ch));
+    assert_eq!(t.s.get(num), None);
+    assert_eq!(t.app.set.home_ch, Some(ch.num));
+    assert!(matches!(t.screen(), Screen::ChEdit(c) if c.stored_num() == Some(ch.num)), "the editor follows its renumbered target");
+}
+
+/// Cancelling stored frequency entry does not change the stored record.
+#[test]
+fn stored_hf_frequency_cancel_keeps_record() {
+    let mut t = T::new();
+    let num = 3704;
+    let old = hf_channel(&mut t, num);
+    stored_editor(&mut t, num, 2);
+    t.tap(Key::Menu);
+    t.tap(Key::Exit);
+    assert_eq!(t.s.get(num), Some(old));
+    assert!(matches!(t.screen(), Screen::ChEdit(c) if c.stored_num() == Some(num)));
 }

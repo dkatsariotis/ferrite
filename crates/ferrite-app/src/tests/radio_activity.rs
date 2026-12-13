@@ -940,7 +940,7 @@ fn rx_only_channel_refuses() {
     t.tap(Key::VfoMem); // channel mode: Calling, 146.520
     assert!(t.app.slot(0).on_channel());
     t.app.open(Dest::ChannelEdit);
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 3 + 9 }); // RX only
+    t.app.screen = Screen::ChEdit(ChEdit::slot(3 + 9)); // RX only
     t.knob(1);
     assert!(t.app.slot(0).ch.unwrap().flags & crate::chan::FLAG_RX_ONLY != 0, "the editor sets it");
     assert!(matches!(t.app.pop_write(), Some(crate::chan::ChanWrite::Put { ch, .. }) if ch.flags & crate::chan::FLAG_RX_ONLY != 0), "and saves it");
@@ -957,7 +957,7 @@ fn rx_only_channel_refuses() {
     assert!(t.cmds().contains(&RadioCmd::SlotParam { slot: 0, param: ferrite_core::msg::Param::RxOnly, value: 1 }));
     t.tap(Key::Menu); // the fix: the channel editor
     assert!(matches!(t.app.screen(), Screen::ChEdit(_)));
-    t.app.screen = Screen::ChEdit(ChEdit { cell: 3 + 9 });
+    t.app.screen = Screen::ChEdit(ChEdit::slot(3 + 9));
     t.knob(1);
     t.hold(Key::Exit);
     ptt(&mut t, true);

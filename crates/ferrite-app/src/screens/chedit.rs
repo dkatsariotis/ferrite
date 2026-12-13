@@ -12,7 +12,7 @@ use super::nav::Dest;
 use super::shared::*;
 use super::text::TextFor;
 use super::{Cx, Hints, View};
-use crate::chan::{Channel, ChannelStore, FLAG_APRS, FLAG_RX_ONLY, MAX_CHANNELS};
+use crate::chan::{ChanWrite, Channel, ChannelStore, FLAG_APRS, FLAG_RX_ONLY, MAX_CHANNELS};
 use crate::chfield::{ChField, Ctx, Op};
 use crate::hints;
 use crate::keys::{KeyEvent, Press};
@@ -30,6 +30,35 @@ use ufmt::uwrite;
 pub struct ChEdit {
     /// 0 zone, 1 name, 2 frequency, 3-14 the grid row by row.
     pub cell: u8,
+    /// A stored HF-only channel, encoded as its number plus one (zero is reserved by `NonZeroU16`).
+    target: Option<core::num::NonZeroU16>,
+}
+
+impl ChEdit {
+    /// The ordinary slot-backed editor.
+    pub const fn slot(cell: u8) -> Self {
+        ChEdit { cell, target: None }
+    }
+
+    /// The direct editor for a stored channel, keyed by its stable channel number.
+    pub(crate) fn stored(cell: u8, num: u16) -> Option<Self> {
+        Some(ChEdit { cell, target: Some(core::num::NonZeroU16::new(num.checked_add(1)?)?) })
+    }
+
+    pub(crate) fn stored_num(self) -> Option<u16> {
+        self.target.map(|n| n.get() - 1)
+    }
+
+    fn cell(self, cell: u8) -> Self {
+        ChEdit { cell, target: self.target }
+    }
+
+    fn channel(self, app: &App, store: &impl ChannelStore) -> Option<Channel> {
+        match self.stored_num() {
+            Some(num) => store.get(num),
+            None => app.slots[app.active as usize].ch,
+        }
+    }
 }
 
 /// A cell: a channel field ([`crate::chfield`]: its steps, text and checks), or the number (moves the channel to
@@ -116,6 +145,41 @@ fn apply(app: &mut App, store: &impl ChannelStore, f: ChField, op: Op) {
     }
 }
 
+/// A stored-channel field uses the same `ChField` checks as the slot editor, then queues the existing channel write.
+fn apply_stored(app: &mut App, store: &impl ChannelStore, num: u16, f: ChField, op: Op) {
+    let Some(mut c) = store.get(num) else { return app.back() };
+    let old = c;
+    let mut home = app.set.home_ch;
+    if let Err(r) = f.change(&mut c, &mut home, op, Ctx { zones: store.zones(), region: app.set.region(), room: &|z| store.zone_room(z, num) }) {
+        return app.refusal_toast(r);
+    }
+    if home != app.set.home_ch {
+        app.set.home_ch = home;
+    }
+    if c == old {
+        return;
+    }
+    if app.set.home_ch == Some(old.num) && c.num != old.num {
+        app.set.home_ch = Some(c.num);
+    }
+    app.write(ChanWrite::Put { ch: c, from: (c.num != old.num).then_some(old.num) });
+}
+
+/// Renumber a direct stored target to a free channel, preserving the home-channel reference.
+fn renumber_stored(app: &mut App, store: &impl ChannelStore, old: Channel, num: u16, mut editor: ChEdit) {
+    if store.get(num).is_some() {
+        return;
+    }
+    let mut ch = old;
+    ch.num = num;
+    if app.set.home_ch == Some(old.num) {
+        app.set.home_ch = Some(num);
+    }
+    app.write(ChanWrite::Put { ch, from: Some(old.num) });
+    editor.target = Some(core::num::NonZeroU16::new(num + 1).unwrap());
+    app.screen = Screen::ChEdit(editor);
+}
+
 /// Where the channel now sits in its zone (by number, CHAN-10), counting the others in the store.
 fn place(app: &mut App, store: &impl ChannelStore) {
     let a = app.active as usize;
@@ -140,7 +204,11 @@ impl View for ChEdit {
     }
 
     fn title(self, app: &App, b: &mut Buf<10>) {
-        let _ = uwrite!(b, "EDIT {}", w::LETTERS[app.active as usize] as char); // EDIT-1
+        if self.target.is_some() {
+            b.set(b"EDIT CH");
+        } else {
+            let _ = uwrite!(b, "EDIT {}", w::LETTERS[app.active as usize] as char); // EDIT-1
+        }
     }
 
     fn timeout(self) -> Option<u32> {
@@ -149,11 +217,49 @@ impl View for ChEdit {
 
     fn key(self, app: &mut App, e: KeyEvent, store: &impl ChannelStore) {
         use Press::*;
+        if let Some(num) = self.stored_num() {
+            if self.channel(app, store).is_none() {
+                return app.back();
+            }
+            let cell = self.cell;
+            let to = |c| Screen::ChEdit(self.cell(c));
+            let (r, col) = if cell >= GRID0 { ((cell - GRID0) / 3, (cell - GRID0) % 3) } else { (0, 0) };
+            match (e.key, e.press) {
+                (Key::Up, Short | Repeat) => app.screen = to(match cell { ZONE => ZONE, NAME | FREQ => cell - 1, _ if r == 0 => FREQ, _ => cell - 3 }),
+                (Key::Down, Short | Repeat) => app.screen = to(match cell { ZONE | NAME => cell + 1, FREQ => GRID0, _ if r == 3 => cell, _ => cell + 3 }),
+                (Key::Left, Short | Repeat) if cell >= GRID0 && col > 0 => app.screen = to(cell - 1),
+                (Key::Right, Short | Repeat) if cell >= GRID0 && col < 2 => app.screen = to(cell + 1),
+                (Key::Left | Key::Right, Short | Repeat) if cell < GRID0 => self.knob(app, if e.key == Key::Right { 1 } else { -1 }, store),
+                (Key::Exit | Key::Slot, Short) => app.back(),
+                // Direct editing never consumes a pending slot editor's Undo snapshot.
+                (Key::Star, Short) => {}
+                (Key::Hash, Short) => {
+                    if let Some(Cell::F(f)) = self.at() {
+                        apply_stored(app, store, num, f, Op::Reset);
+                    }
+                }
+                (Key::Menu, Short) => match cell {
+                    NAME => super::text::open(app, TextFor::Channel(num), store),
+                    FREQ => {
+                        app.open(Dest::Entry(0));
+                        if let Some(entry) = Entry::new(EntryFor::ChannelFreq, None).with_stored_channel(num) {
+                            app.screen = Screen::Entry(entry);
+                        } else {
+                            app.back();
+                        }
+                    }
+                    // The value page edits a slot. Stored fields remain knob-editable through ChField::change.
+                    _ => {}
+                },
+                _ => {}
+            }
+            return;
+        }
         if !app.slots[app.active as usize].on_channel() {
             return app.go_home();
         }
         let cell = self.cell;
-        let to = |c: u8| Screen::ChEdit(ChEdit { cell: c });
+        let to = |c: u8| Screen::ChEdit(ChEdit::slot(c));
         let (r, col) = if cell >= GRID0 { ((cell - GRID0) / 3, (cell - GRID0) % 3) } else { (0, 0) };
         match (e.key, e.press) {
             (Key::Up, Short | Repeat) => {
@@ -205,6 +311,22 @@ impl View for ChEdit {
     }
 
     fn knob(self, app: &mut App, d: i32, store: &impl ChannelStore) {
+        if let Some(num) = self.stored_num() {
+            let Some(ch) = self.channel(app, store) else { return app.back() };
+            match self.at() {
+                Some(Cell::F(f)) => apply_stored(app, store, num, f, Op::Step(d)),
+                Some(Cell::Number) => {
+                    if let Some(n) = (1..MAX_CHANNELS as i32)
+                        .map(|k| (ch.num as i32 + d.signum() * k).rem_euclid(MAX_CHANNELS as i32) as u16)
+                        .find(|&n| store.get(n).is_none())
+                    {
+                        renumber_stored(app, store, ch, n, self);
+                    }
+                }
+                None => {}
+            }
+            return;
+        }
         let Some(ch) = app.slots[app.active as usize].ch else { return };
         match self.at() {
             Some(Cell::F(ChField::It(i))) => app.change(i, d), // the slot's setting, through the channel's rules
@@ -225,7 +347,7 @@ impl View for ChEdit {
 
     fn render(self, app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
         let a = app.active;
-        let Some(ch) = app.slots[a as usize].ch else { return };
+        let Some(ch) = self.channel(app, cx.store) else { return };
         let cell = self.cell;
         // Top line: letter, number, the zone box, EDIT.
         let zone = cx.store.zone_label(ch.zone, b"None", b"?");
@@ -297,7 +419,13 @@ impl View for ChEdit {
     }
 
     fn hints(self, app: &App) -> Hints {
-        if app.undo.is_some() {
+        if self.target.is_some() {
+            if matches!(self.cell, NAME | FREQ) {
+                hints!(ARROWS "Pick", "OK" "Type", "BACK" "Done")
+            } else {
+                hints!(ARROWS "Pick", "Knob" "Change", "BACK" "Done")
+            }
+        } else if app.undo.is_some() {
             hints!("Knob" "Change", "*" "Undo", "BACK" "Done")
         } else if matches!(self.cell, NAME | FREQ) {
             hints!(ARROWS "Pick", "OK" "Type", "BACK" "Done")

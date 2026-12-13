@@ -430,7 +430,7 @@ pub fn enter(dest: Dest, app: &mut App) -> Screen {
     use super::link::{Link, LinkPage};
     match dest {
         Dest::Entry(d) => Screen::Entry(entry::Entry::new(if on_ch { entry::EntryFor::Channel } else { entry::EntryFor::Vfo }, Some(d))),
-        Dest::ChannelEdit if on_ch => Screen::ChEdit(chedit::ChEdit { cell: 0 }),
+        Dest::ChannelEdit if on_ch => Screen::ChEdit(chedit::ChEdit::slot(0)),
         Dest::ChannelEdit | Dest::SaveChannel => Screen::Save(save::Save::new(false)),
         Dest::AddRepeater => Screen::Save(save::Save::new(true)),
         Dest::Value(item) => Screen::Value(value::Value::new(item, app)),

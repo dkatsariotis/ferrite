@@ -355,7 +355,7 @@ fn save(s: Save, app: &mut App, store: &impl ChannelStore) {
     if s.repeater() {
         app.slots[a].vfo_mode = false;
         app.send_slot(a as u8);
-        app.screen = Screen::ChEdit(ChEdit { cell: 0 });
+        app.screen = Screen::ChEdit(ChEdit::slot(0));
     } else {
         app.back();
     }

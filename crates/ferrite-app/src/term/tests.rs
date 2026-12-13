@@ -2046,7 +2046,7 @@ fn radio_editor_wins() {
     let c = r.store.by_number(0).unwrap();
     let (z, pos) = (0..r.store.zones()).chain([NO_ZONE]).find_map(|z| (0..r.store.zone_len(z)).find(|&i| r.store.zone_at(z, i).unwrap().num == c.num).map(|i| (z, i))).unwrap();
     r.app.set_channel(r.app.active, z, pos, &r.store);
-    r.app.screen = crate::Screen::ChEdit(crate::screens::chedit::ChEdit { cell: 0 });
+    r.app.screen = crate::Screen::ChEdit(crate::screens::chedit::ChEdit::slot(0));
     r.cmd(&std::format!("ch {} power high", c.num + 1));
     assert!(r.bottom().contains("open in the radio's editor"), "{}", r.bottom());
     assert_eq!(r.store.get(c.num).unwrap(), c, "not written");

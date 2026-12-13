@@ -1789,6 +1789,20 @@ impl App {
         }
     }
 
+    /// Restore the newest saved HF screen, discarding it and any screens opened above it from BACK history.
+    pub(crate) fn restore_saved_hf(&mut self) {
+        let Some(i) = self.back.iter().rposition(|s| matches!(s, Some(Screen::Hf(_)))) else { return };
+        let Some(Screen::Hf(mut hf)) = self.back[i] else { return };
+        hf.menu = false;
+        hf.memory = false;
+        hf.row = 0;
+        hf.n = 0;
+        hf.point = 0;
+        self.screen = Screen::Hf(hf);
+        self.back[i..].fill(None);
+        self.reconcile_mode(); // MODE-1
+    }
+
     /// SIDE1 held on home or the squelch screen: the knob and ▲▼ set the squelch (SQL-10), locked too (SQL-11).
     fn side1_squelch(&self) -> bool {
         self.keys.is_held(Key::Side(1)) && matches!(self.screen, Screen::Home | Screen::Squelch(_))

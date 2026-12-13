@@ -316,7 +316,7 @@ fn coming_emergency_and_editors() {
     assert_eq!(find(&ui(&t), "aprs"), "aprs slot=HF");
     t.app.screen = crate::Screen::Edit(crate::screens::edit::Edit { cell: 0 });
     assert!(ui(&t)[0].starts_with("screen Edit "));
-    t.app.screen = crate::Screen::ChEdit(crate::screens::chedit::ChEdit { cell: 0 });
+    t.app.screen = crate::Screen::ChEdit(crate::screens::chedit::ChEdit::slot(0));
     assert!(ui(&t)[0].starts_with("screen ChEdit "));
 }
 

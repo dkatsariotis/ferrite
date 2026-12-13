@@ -44,7 +44,7 @@ const RECENT_MAX: u16 = crate::chan::RECENT_MAX as u16;
 
 /// The row actions (C10), in order.
 const ACTIONS: [(&str, crate::text::Txt); 8] = [
-    ("Edit", txt!("Its settings, in place on the active slot")),
+    ("Edit", txt!("Edit this channel's settings")),
     ("Rename", txt!("Up to 16 characters")),
     ("Move", txt!("To another zone, or none")),
     ("Renumber", txt!("Changes its place in its zone")),
@@ -243,6 +243,10 @@ impl View for Browse {
                 let Some(c) = ch else { return };
                 match a {
                     0 => {
+                        if c.hf_mode_only() {
+                            let Some(edit) = super::chedit::ChEdit::stored(0, c.num) else { return };
+                            return app.open_screen(Screen::ChEdit(edit));
+                        }
                         copy_to_slot(app, store, &c);
                         return app.open(Dest::ChannelEdit);
                     }
@@ -250,10 +254,17 @@ impl View for Browse {
                     2 => (s.mode, s.cur.top) = (Mode::Move, c.zone),
                     3 => (s.mode, s.cur.top) = (Mode::Renumber, c.num),
                     4 => {
+                        let was_hf = super::hf::in_hf(app);
                         copy_to_slot(app, store, &c);
                         let mut h = Buf::<20>::new();
                         let _ = uwrite!(h, "Slot {}", w::LETTERS[app.active as usize] as char);
-                        app.go_home();
+                        if c.hf_mode_only() {
+                            if was_hf {
+                                app.restore_saved_hf();
+                            }
+                        } else {
+                            app.go_home();
+                        }
                         return app.show_toast(h.as_bytes(), c.name(), false);
                     }
                     5 => {
