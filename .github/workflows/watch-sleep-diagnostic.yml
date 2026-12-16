@@ -13,3 +13,5 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - name: Run deterministic Watch + Battery Saver diagnostic
         run: cargo test -p ferrite-sim --test watch_sleep
+      - name: Run BK4829 sleep and wake register diagnostic
+        run: cargo test -p ferrite-radio battery_save_sleep_then_watch_wake_rebuilds_uhf_receive_setup
