@@ -32,10 +32,10 @@ fn run(level: Level, activity_at_ms: Option<u32>) -> Trace {
 
     // Ten-millisecond steps are fine-grained relative to every production Watch/RxSleep interval.
     for now in (0..40_000u32).step_by(10) {
-        if activity_at_ms == Some(now) {
-            if saver.activity(now as u64) == ferrite_core::rxsleep::Action::Wake {
-                trace.activity_wakes += 1;
-            }
+        if activity_at_ms == Some(now)
+            && saver.activity(now as u64) == ferrite_core::rxsleep::Action::Wake
+        {
+            trace.activity_wakes += 1;
         }
 
         let _ = saver.tick(now as u64, false);
@@ -92,7 +92,7 @@ fn battery_save_keeps_only_aprs_c_during_sleep_and_restores_watch_a_b() {
 fn any_activity_restarts_the_production_ten_second_hold() {
     for level in [Level::L1, Level::L2, Level::L3] {
         let t = run(level, Some(20_000));
-        assert_eq!(t.activity_wakes, 0, "{level:?}: activity while awake should not report a wake transition");
+        assert_eq!(t.activity_wakes, 1, "{level:?}: expected activity to wake the sleeping receiver: {t:?}");
         assert!(t.awake_ticks > 0, "{level:?}: no awake interval recorded: {t:?}");
         assert!(t.asleep_ticks > 0, "{level:?}: saver did not resume after activity: {t:?}");
     }
