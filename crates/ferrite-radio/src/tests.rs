@@ -1688,6 +1688,7 @@ fn battery_save_sleep_then_watch_wake_rebuilds_uhf_receive_setup() {
     // Reference: the same target slot tuned from a clean chip, using the production full-tune routine.
     let mut expected = bk();
     chip::tune(&mut expected, &b_slot);
+    chip::squelch(&mut expected, (0x1234, 0x5678));
     let expected = expected.release();
 
     let mut b = bk();
