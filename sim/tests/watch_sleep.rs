@@ -91,10 +91,27 @@ fn battery_save_keeps_only_aprs_c_during_sleep_and_restores_watch_a_b() {
 #[test]
 fn any_activity_restarts_the_production_ten_second_hold() {
     for level in [Level::L1, Level::L2, Level::L3] {
-        let t = run(level, Some(20_000));
-        assert_eq!(t.activity_wakes, 1, "{level:?}: expected activity to wake the sleeping receiver: {t:?}");
-        assert!(t.awake_ticks > 0, "{level:?}: no awake interval recorded: {t:?}");
-        assert!(t.asleep_ticks > 0, "{level:?}: saver did not resume after activity: {t:?}");
+        let mut saver = RxSleep::new(level, 0);
+
+        // Skip the production 10 s hold and 30 min recent-activity window using the
+        // state machine's own deadlines; do not assume that 20 s is a sleep boundary.
+        let mut now = 10_000 + 30 * 60_000 + 1;
+        while !saver.asleep() {
+            let deadline = saver.deadline().expect("enabled saver has a deadline");
+            assert!(deadline <= now, "{level:?}: deadline {deadline} is after {now}");
+            let _ = saver.tick(deadline, false);
+        }
+
+        assert_eq!(saver.activity(now), ferrite_core::rxsleep::Action::Wake,
+            "{level:?}: activity must wake a sleeping receiver");
+        assert!(!saver.asleep(), "{level:?}: activity left receiver asleep");
+        assert_eq!(saver.deadline(), Some(now + ferrite_core::rxsleep::HOLD_MS),
+            "{level:?}: activity did not restart the production 10 s hold");
+
+        let _ = saver.tick(now + ferrite_core::rxsleep::HOLD_MS - 1, false);
+        assert!(!saver.asleep(), "{level:?}: receiver slept before the hold expired");
+        let _ = saver.tick(now + ferrite_core::rxsleep::HOLD_MS, false);
+        assert!(saver.asleep(), "{level:?}: receiver did not resume cycling after hold");
     }
 }
 
