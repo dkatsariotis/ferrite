@@ -1,0 +1,15 @@
+name: watch-sleep-diagnostic
+
+on:
+  push:
+    branches:
+      - diagnostic/watch-rxsleep-simulator
+
+jobs:
+  watch-sleep:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - name: Run deterministic Watch + Battery Saver diagnostic
+        run: cargo test -p ferrite-sim --test watch_sleep
