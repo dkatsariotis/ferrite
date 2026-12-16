@@ -559,6 +559,23 @@ fn same_header_raises_the_alert() {
     assert!(!t.app.same_alert(&h, 2, 16_255_000));
 }
 
+/// WX-10 (ferrite#564): with a location code set, a warning listing more than four areas matches on any of them,
+/// the sixth too, and the screen names the matching one; it once read past the four kept areas and the radio
+/// restarted. A code in none of them: no alert.
+#[test]
+fn same_location_code_matches_any_of_many_areas() {
+    use ferrite_core::same::parse;
+    use ferrite_core::txplan::Region;
+    let h = parse(b"ZCZC-WXR-TOR-024001-024003-024005-024009-024011-024013+0045-2761828-KLWX/NWS-").unwrap();
+    let mut t = T::new();
+    t.app.settings_mut().set_region(Some(Region::Us));
+    t.app.settings_mut().same_codes[0] = 24_099;
+    assert!(!t.app.same_alert(&h, 2, 16_255_000), "not one of ours");
+    t.app.settings_mut().same_codes[1] = 24_013;
+    assert!(t.app.same_alert(&h, 2, 16_255_000), "the sixth area is ours");
+    assert_eq!(t.app.alert_info.areas.as_bytes(), b"024013 +5");
+}
+
 /// Location codes: with some set, a warning raises the alert only when one of its areas is in the list;
 /// with none set, every warning does (WX-10).
 #[test]

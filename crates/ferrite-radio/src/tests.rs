@@ -656,7 +656,7 @@ fn mic_gain_past_9_raises_the_pre_emphasis_gain() {
     chip::tx_setup(&mut b, &setup(VHF, false, 0));
     assert_eq!(b.release().last(0x2C), None, "stock's pre-emphasis gain: not written");
     for (gain, want) in [(10, 0x0025), (11, 0x0027), (12, 0x002A)] {
-        let (mic, pre) = ferrite_core::vox::mic_reg_for(gain, false);
+        let (mic, pre) = ferrite_core::vox::mic_regs(gain);
         let mut b = bk();
         b.write(reg::MIC, 0xE912);
         chip::tx_setup(&mut b, &chip::TxSetup { mic, pre, ..setup(VHF, false, 0) });
@@ -980,13 +980,12 @@ fn gps_pb10_before_the_key_up() {
 }
 
 /// TX-43.1, TX-43.2 (TX audit F9): the cable sends nothing while keyed, except in the `tx-dry` build (the bench reads
-/// the chips over it with the PA drive at 0). SND-14 (decision 535): a speaker mic doesn't hold it, so a cable a radio
-/// takes for one still answers Console (ferrite#421).
+/// the chips over it with the PA drive at 0). SND-14's speaker mic hold: `cable::tests`.
 #[test]
 fn cable_held_while_keyed() {
     use crate::cable::may_send;
-    assert!(may_send(false, false) && !may_send(true, false));
-    assert!(may_send(true, true) && may_send(false, true));
+    assert!(may_send(false, false, false) && !may_send(true, false, false));
+    assert!(may_send(true, true, false) && may_send(false, true, false));
 }
 
 /// GPS-1.1, GPS-1.2, GPS-4, GPS-25: powered with 0 6 1; off at once for a signal 0 6 8 covers, and back on only after
@@ -1384,19 +1383,19 @@ fn aprs_slot_tune_writes_the_data_rx_setup() {
     let fm = |data| RxSetup { freq: mhz(144) + 39_000, narrow: false, am: false, rx_tone: 0, rx_tail: false, data, voice_off: 0 };
     let mut b = fresh();
     chip::tune(&mut b, &fm(true));
-    chip::rx_data(&mut b, true);
+    chip::rx_data(&mut b, chip::rx_data_bits(&fm(true)));
     let bus = b.release();
     assert_eq!((bus.last(reg::AF_FILTERS), bus.last(0x28), bus.last(0x73)), (Some(0x0500), Some(0x0A40), Some(0x4692)));
     // Back to a voice slot on the same chip: everything as before.
     let mut b = Bk4829::new(bus);
     chip::tune(&mut b, &fm(false));
-    chip::rx_data(&mut b, false);
+    chip::rx_data(&mut b, chip::rx_data_bits(&fm(false)));
     let bus = b.release();
     assert_eq!((bus.last(reg::AF_FILTERS), bus.regs[0x28], bus.regs[0x73]), (Some(0), 0x0B40, 0x4682));
     // A voice tune on a chip already set for voice writes neither REG_28 nor REG_73.
     let mut b = fresh();
     chip::tune(&mut b, &fm(false));
-    chip::rx_data(&mut b, false);
+    chip::rx_data(&mut b, chip::rx_data_bits(&fm(false)));
     let bus = b.release();
     assert_eq!((bus.last(reg::AF_FILTERS), bus.last(0x28), bus.last(0x73)), (Some(0), None, None));
     let mut b = fresh();
@@ -1404,6 +1403,54 @@ fn aprs_slot_tune_writes_the_data_rx_setup() {
     let bus = b.release();
     let r2b: Vec<u16> = bus.writes.iter().filter(|w| w.0 == reg::AF_FILTERS).map(|w| w.1).collect();
     assert_eq!(r2b, [0x0500], "AM: stock's mode 6 only");
+}
+
+/// SND-16 (decision 583, ferrite#468, ferrite#630): 0 7 5 9 Off turns REG_28's noise gate (bit 8) off for voice FM,
+/// the register's other bits and REG_73's AFC kept; On (the default) puts it back; AM keeps the gate, and REG_2B
+/// never sees the flag. The APRS slot's data set-up has it off either way (APRS-55).
+#[test]
+fn snd_16_noise_gate_off_for_voice() {
+    let fresh = || {
+        let mut bus = RecBus::new();
+        (bus.regs[0x28], bus.regs[0x73]) = (0x0B40, 0x4682);
+        Bk4829::new(bus)
+    };
+    let gate_off = chip::rx_voice_off(&ferrite_core::msg::AudioFilters { rx_gate: false, ..ferrite_core::msg::AudioFilters::STOCK });
+    assert_eq!(gate_off, chip::RX_GATE_OFF);
+    assert_eq!(chip::rx_voice_off(&ferrite_core::msg::AudioFilters::STOCK), 0, "On: stock's");
+    let voice = RxSetup { freq: mhz(145) + 49_500, narrow: false, am: false, rx_tone: 0, rx_tail: false, data: false, voice_off: gate_off };
+    assert_eq!(chip::rx_data_bits(&voice), (true, false), "the gate off, AFC on");
+    assert_eq!(chip::rx_af(&voice), None, "not a REG_2B bit");
+    assert_eq!(chip::rx_data_bits(&RxSetup { am: true, ..voice }), (false, false), "AM keeps the gate");
+    assert_eq!(chip::rx_data_bits(&RxSetup { voice_off: 0, ..voice }), (false, false));
+    assert_eq!(chip::rx_data_bits(&RxSetup { voice_off: 0, data: true, ..voice }), (true, true), "APRS-55 as before");
+    let mut b = fresh();
+    chip::tune(&mut b, &voice);
+    chip::rx_data(&mut b, chip::rx_data_bits(&voice));
+    let bus = b.release();
+    assert_eq!((bus.last(reg::AF_FILTERS), bus.regs[0x28], bus.last(0x73)), (Some(0), 0x0A40, None));
+    let mut b = Bk4829::new(bus);
+    chip::rx_data(&mut b, chip::rx_data_bits(&RxSetup { voice_off: 0, ..voice }));
+    assert_eq!(b.release().regs[0x28], 0x0B40, "On again: the start-up's 0x0B40");
+}
+
+/// TX-30.6 (decision 582, ferrite#537): for the warning beep while keyed the microphone goes off by one REG_30 write
+/// to tone transmit, the generator silent and no sidetone (never stock's 0x0200-or-0 step, TX-46); after it the
+/// microphone comes back as after a tone burst.
+#[cfg(feature = "tx")]
+#[test]
+fn tx_30_6_keyed_quiet_and_back() {
+    let mut b = bk();
+    chip::keyed_quiet(&mut b);
+    let bus = b.release();
+    let p: Vec<u16> = bus.writes.iter().filter(|w| w.0 == reg::POWER).map(|w| w.1).collect();
+    assert_eq!(p.len(), 1, "one REG_30 write");
+    assert_ne!(p[0], chip::REG30_TX_MIC, "tone transmit: the microphone off");
+    assert_ne!(p[0], 0);
+    assert_eq!(bus.last(reg::TONE), Some(0), "the generator silent");
+    let mut b = Bk4829::new(bus);
+    assert_eq!(chip::keyed_tone(&mut b, None, None, false), (false, true));
+    assert_eq!(b.release().last(reg::POWER), Some(chip::REG30_TX_MIC));
 }
 
 #[cfg(feature = "bench")]

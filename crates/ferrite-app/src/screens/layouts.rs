@@ -40,7 +40,7 @@ pub fn single(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
     let (state, sc) = app.state(a, live);
     // TSRCH-13: a tone hint takes the state's place, in a wider field; so does a long state (BCR-15).
     let mut ht = Buf::<24>::new();
-    if wide_state(state, &lv, app.slots[a as usize].cfg().rx_tone, &mut ht) {
+    if wide_state(state, &lv, app.card_cfg(a, *app.slots[a as usize].cfg(), live, cx.store).rx_tone, &mut ht) {
     } else if state.len() > 8 {
         ht.set(state.as_bytes());
     }
@@ -87,7 +87,7 @@ pub fn single(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>) {
     }
     // The settings, label over value (HOME-4): mode, tone, power; step, offset, squelch.
     // as the radio has them: FM, no tone and the APRS power on the APRS slot, not what C held before (APRS-15.3)
-    let cfg = app.tuned_cfg(a);
+    let cfg = app.card_cfg(a, app.tuned_cfg(a), live, cx.store); // SCAN-28: a channel scan's stop
     let mut v = [Buf::<16>::new(), Buf::<16>::new(), Buf::<16>::new(), Buf::<16>::new(), Buf::<16>::new(), Buf::<16>::new()];
     mode_chip(&cfg, &mut v[0]);
     card_tone(&cfg, &mut v[1]);
@@ -301,7 +301,7 @@ pub fn activity(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>)
                 stt.push(w::s_text(lv.rssi).as_bytes());
             }
         } else {
-            wide_state(state, &lv, app.slots[s as usize].cfg().rx_tone, &mut stt); // TSRCH-13, DEC-6.1: in a wider field
+            wide_state(state, &lv, app.card_cfg(s, *app.slots[s as usize].cfg(), live, cx.store).rx_tone, &mut stt); // TSRCH-13, DEC-6.1: in a wider field
         }
         if app.dirty(R_HEAD + p, Mix::new().h(&head).h(&stt).h(&active).get()) {
             w::badge(lcd, 14, y + 5, s, active, BG);
@@ -338,7 +338,7 @@ pub fn activity(app: &mut App, lcd: &mut impl Panel, cx: &Cx<impl ChannelStore>)
         } else if info {
             w::field(lcd, x, 226 - x, y + 26, y + 44, y + 42, right.as_bytes(), &w::st(fo, c, SURFACE, Align::Right));
         }
-        let cfg = app.tuned_cfg(s); // APRS-15.3: the APRS slot's, not what C held before
+        let cfg = app.card_cfg(s, app.tuned_cfg(s), live, cx.store); // APRS-15.3: the APRS slot's, not what C held before; SCAN-28: a scan's stop
         // The value line in fixed columns (HOME-4): mode, tone, power pinned right; a scan's mode and last hit.
         let mut cols = [Buf::<16>::new(), Buf::<16>::new(), Buf::<16>::new()];
         if lv.scanning {

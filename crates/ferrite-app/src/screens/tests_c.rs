@@ -1269,6 +1269,17 @@ fn fixed_position_from_the_gps_fix() {
     assert_eq!((b.pos, b.age_s), (was, crate::gpsdata::FIXED_AGE), "Fixed: the fixed position, even with a fix");
     t.app.set.fixed_on = false;
     assert_eq!(t.app.beacon_fix(gps).unwrap().pos, crate::data::Pos { lat: 5, lon: 6 }, "no fixed position: the fix");
+    // APRS-31 (decision 581): the source GPS with the receiver on waits for a real fix: the fixed position standing in
+    // for one (GPS-3) isn't beaconed; with the receiver off it is
+    t.app.set.aprs_fixed = false;
+    t.app.set.fixed_on = true;
+    let standin = Some(crate::data::Fix { age_s: crate::gpsdata::FIXED_AGE, pos: was, ..f });
+    t.app.set.gps = crate::settings::GPS_ON;
+    assert!(t.app.beacon_fix(standin).is_none(), "GPS on, no fix yet: nothing to send");
+    t.app.set.gps = crate::settings::GPS_AUTO;
+    assert!(t.app.beacon_fix(standin).is_none(), "GPS Auto, no fix yet: nothing to send");
+    t.app.set.gps = crate::settings::GPS_OFF;
+    assert_eq!(t.app.beacon_fix(standin).map(|b| b.pos), Some(was), "GPS off: the fixed position stands in");
     assert_eq!(crate::screens::nav::menu0(&[5, 5, 5]), Some(Dest::PositionEntry));
 }
 

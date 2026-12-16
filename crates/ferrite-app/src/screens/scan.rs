@@ -2,7 +2,7 @@
 //! active slot and opens this screen. It shows the target, the resume rule, where the scan is, the hits (when,
 //! what, how strong) and the skip count (SCAN-7). \* skips the current hit for this scan (SCAN-11, KEY-18),
 //! ▲▼ set the direction and leave a hit (SCAN-16), # skips a channel for good (SCAN-17), digits add or remove
-//! zones 0-9 from the set (SCAN-3), SIDE2 stops (SCAN-1), BACK goes back (home: SIDE2 starts it there) with the
+//! zones 1-10 from the set by digits 1-9 and 0 (SCAN-3), SIDE2 stops (SCAN-1), BACK goes back (home: SIDE2 starts it there) with the
 //! scan still running (it shows on the card).
 //!
 //! A scan keeps its last 16 hits with how often each stopped it and how long its last stop lasted (SCAN-23):
@@ -75,7 +75,8 @@ pub fn side2(app: &mut App, store: &impl ChannelStore) {
 
 /// SCAN-7.1 (decision 513): a channel scan's Target value. "Zone NAME" (the implicit zone, CHAN-37, shows its
 /// own name, "No zone", with no "Zone" before it), then the zones added with digit keys (SCAN-3, bits 0-9 of
-/// `added`) after a single "+": up to four as their digits in order, more as a count. The added part is laid out
+/// `added`, the zones at indexes 0-9) after a single "+": up to four as the digits that add them (zone 10's is 0),
+/// in zone order, more as a count. The added part is laid out
 /// first and always kept; the zone's name is fitted into the room that leaves on the row.
 pub(crate) fn target_text(added: u16, name: &[u8], implicit: bool, out: &mut Buf<32>) {
     let added = added & 0x3FF;
@@ -86,7 +87,7 @@ pub(crate) fn target_text(added: u16, name: &[u8], implicit: bool, out: &mut Buf
         extra.push(b" +");
         let mut left = added;
         while left != 0 {
-            let _ = uwrite!(extra, "{}", left.trailing_zeros());
+            let _ = uwrite!(extra, "{}", digit_of_zone(left.trailing_zeros() as u8)); // the key that adds it
             left &= left - 1; // the lowest digit done
         }
     }
@@ -94,6 +95,17 @@ pub(crate) fn target_text(added: u16, name: &[u8], implicit: bool, out: &mut Buf
     let taken = text4_width(out.as_bytes(), &UI_12) + text4_width(extra.as_bytes(), &UI_12);
     out.push(w::fit(name, &UI_12, w::kv_value_w(&w::KV_STATUS, TARGET) - taken));
     out.push(extra.as_bytes());
+}
+
+/// SCAN-3 (ferrite#632): the zone index a digit key adds or removes during a scan: 1-9 for zones 1-9 (indexes
+/// 0-8), 0 for zone 10 (index 9).
+pub(crate) fn zone_of_digit(d: u8) -> u8 {
+    (d + 9) % 10
+}
+
+/// SCAN-7.1: the digit key of the zone at index `z` (0-9), as the Target row shows it: zone 10's is 0.
+fn digit_of_zone(z: u8) -> u8 {
+    (z + 1) % 10
 }
 
 /// The scan screen's first row's label.
@@ -291,12 +303,14 @@ impl View for Scan {
             }
             (Key::Star, Press::Short) => skip(app, s),
             (Key::Digit(d), Press::Short) if app.slot(s).on_channel() => {
-                // SCAN-3: zones by number join or leave the set (0-9 here).
-                app.radio.zones ^= 1 << d;
+                // SCAN-3: zones by number join or leave the set, numbered as the zone list and Console number them:
+                // 1-9 for zones 1-9, 0 for zone 10 (ferrite#632; bit i is the zone at index i, zone i + 1)
+                let z = zone_of_digit(d);
+                app.radio.zones ^= 1 << z;
                 crate::chanscan::start(app, s); // the new set, the scan going on from here
                 let mut b = Buf::<28>::new();
-                let _ = uwrite!(b, "Zone {} ", d);
-                b.push(if app.radio.zones & 1 << d != 0 { b"added" } else { b"removed" });
+                let _ = uwrite!(b, "Zone {} ", z + 1);
+                b.push(if app.radio.zones & 1 << z != 0 { b"added" } else { b"removed" });
                 app.show_toast(b.as_bytes(), b"", false);
             }
             (Key::Up | Key::Down, Press::Short) => {

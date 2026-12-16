@@ -1073,30 +1073,8 @@ impl AprsLive {
             self.drop_malformed(malformed_why(e)); // APRS-59.10: the station is heard, its packet isn't read
         }
         match parsed {
-            Ok(p @ (Packet::Position { pos, comment, .. } | Packet::Object { pos, comment, .. } | Packet::Item { pos, comment, .. })) => {
-                (d.device, d.mic_e) = match p {
-                    Packet::Position { mic_e: Some(m), .. } => (m.device, crate::aprs::mic_e_code(m.bits, m.custom)), // APRS-5.3
-                    _ => (None, 0),
-                };
-                h.pos = Some(Pos { lat: pos.lat.saturating_mul(10), lon: pos.lon.saturating_mul(10) });
-                h.sym = sym(pos.table, pos.code);
-                d.course = pos.course.map(|c| (c, pos.speed.map_or(0, |k| (k as u32 * 1852 / 1000) as u16)));
-                // in i64: `/A=999999` (any 6 digits) times 3048 passes i32 (found by fuzzing, Oct 31)
-                d.alt_m = pos.altitude.map(|ft| (ft as i64 * 3048 / 10_000) as i32);
-                d.known |= DET_COURSE;
-                // APRS-23: a weather report's fields stay at the start of the comment for the station screen.
-                for b in comment.bytes().take(40) {
-                    d.comment.push(&[b]);
-                }
-                if !d.comment.is_empty() {
-                    d.known |= DET_COMMENT;
-                }
-                rx.row = self.hear(h, d);
-                rx.changed = true;
-            }
-            Ok(Packet::Status { text, .. }) => {
-                d.comment = Buf::from(&text[..text.len().min(40)]);
-                d.known |= if d.comment.is_empty() { 0 } else { DET_COMMENT };
+            Ok(p @ (Packet::Position { .. } | Packet::Object { .. } | Packet::Item { .. } | Packet::Status { .. })) => {
+                station_details(&p, &mut h, &mut d);
                 rx.row = self.hear(h, d);
                 rx.changed = true;
             }
@@ -1123,11 +1101,22 @@ impl AprsLive {
             // heard, and a message inside to us (an ack among them) is taken as from its own sender, so messages and
             // acks from APRS-IS stations and services (SMSGTE, EMAIL-2, WXBOT) aren't lost and a message sent to
             // one isn't shown as failed when it was delivered (a review of Nov 20, 2026: these were dropped).
+            // APRS-58.1 (ferrite#577): the station inside is heard too, with its own position, symbol and comment
+            // (or status), the IGate as the one that passed it on; heard last, so its row is the one stored now.
             Ok(Packet::ThirdParty(t)) => {
                 rx.row = self.hear(h, d);
                 rx.changed = true;
                 let inner = third_party_call(t.src);
-                if let (Some(mine), Some(from), Ok(Packet::Message(m))) = (my, inner, parse::parse(t.dest, t.info)) {
+                let ip = parse::parse(t.dest, t.info);
+                if let (Some(from), Ok(p @ (Packet::Position { .. } | Packet::Object { .. } | Packet::Item { .. } | Packet::Status { .. }))) = (inner, &ip) {
+                    let mut ih = Heard { call: from, flags: HEARD_NOW, ..h };
+                    ih.pos = None;
+                    ih.sym = Sym::Ht;
+                    let mut id = Det { call: from, via: call, comment: Buf::new(), course: None, alt_m: None, device: None, mic_e: 0, ..d };
+                    station_details(p, &mut ih, &mut id);
+                    rx.row = self.hear(ih, id);
+                }
+                if let (Some(mine), Some(from), Ok(Packet::Message(m))) = (my, inner, ip) {
                     if to_me(m.addressee, &mine) {
                         self.to_us(&from, m, &f, dupe, now_s, &mut rx);
                         if rx.inbound.is_some() {
@@ -1794,22 +1783,9 @@ fn num(id: u8) -> Buf<5> {
     b
 }
 
-/// The heard list's symbol names (APRS-3) from the APRS symbol table and code, as APRS 1.2's symbol tables
-/// name them (datasheets: APRS_1.2c, chapter 21). `table` is `/` (primary), `\` (alternate) or an overlay's
-/// character, which takes the alternate symbol.
+/// A position's APRS symbol (APRS-3.3): its table and code as sent ([`Sym::new`]).
 fn sym(table: u8, code: u8) -> Sym {
-    let primary = table == b'/';
-    match (primary, code) {
-        (_, b'>') | (true, b'j') | (_, b'v') | (false, b'k') => Sym::Car, // \k: SUV, ATV, 4x4
-        (_, b'-') => Sym::Home,                                           // \-: house (HF)
-        (_, b'#') => Sym::Digi,
-        (_, b'_') => Sym::Wx,
-        (false, b'[') if table == b'\\' => Sym::Wx, // wall cloud; with an overlay a person
-        (_, b'&') => Sym::IGate,
-        (true, b'k') | (_, b'u') => Sym::Truck,
-        (_, b's') | (true, b'Y') => Sym::Boat, // \Y: radios and devices
-        _ => Sym::Ht,                          // \j: work zone
-    }
+    Sym::new(table, code)
 }
 
 /// CRC-16/CCITT, one byte.
@@ -1870,6 +1846,38 @@ pub fn miss_logged(m: &ferrite_core::audio::uafsk::Miss) -> bool {
     m.addresses
 }
 
+/// What a position, object, item or status report tells about its station: into the heard entry (position,
+/// symbol) and its details (course, altitude, Mic-E, comment). Shared by a station heard on air and one inside
+/// third-party traffic (APRS-58.1).
+fn station_details(p: &Packet, h: &mut Heard, d: &mut Det) {
+    match *p {
+        Packet::Position { pos, comment, .. } | Packet::Object { pos, comment, .. } | Packet::Item { pos, comment, .. } => {
+            (d.device, d.mic_e) = match *p {
+                Packet::Position { mic_e: Some(m), .. } => (m.device, crate::aprs::mic_e_code(m.bits, m.custom)), // APRS-5.3
+                _ => (None, 0),
+            };
+            h.pos = Some(Pos { lat: pos.lat.saturating_mul(10), lon: pos.lon.saturating_mul(10) });
+            h.sym = sym(pos.table, pos.code);
+            d.course = pos.course.map(|c| (c, pos.speed.map_or(0, |k| (k as u32 * 1852 / 1000) as u16)));
+            // in i64: `/A=999999` (any 6 digits) times 3048 passes i32 (found by fuzzing, Oct 31)
+            d.alt_m = pos.altitude.map(|ft| (ft as i64 * 3048 / 10_000) as i32);
+            d.known |= DET_COURSE;
+            // APRS-23: a weather report's fields stay at the start of the comment for the station screen.
+            for b in comment.bytes().take(40) {
+                d.comment.push(&[b]);
+            }
+            if !d.comment.is_empty() {
+                d.known |= DET_COMMENT;
+            }
+        }
+        Packet::Status { text, .. } => {
+            d.comment = Buf::from(&text[..text.len().min(40)]);
+            d.known |= if d.comment.is_empty() { 0 } else { DET_COMMENT };
+        }
+        _ => {}
+    }
+}
+
 /// APRS-58: a third-party packet's own sender as a callsign for the message list and our acks: 1 to 9 capitals,
 /// digits and `-` (an SSID), as APRS-IS stations and services use; anything else (`TCPIP*`, a lower-case name) none.
 fn third_party_call(src: &[u8]) -> Option<Buf<10>> {
@@ -1899,8 +1907,16 @@ mod tests {
             (b'A', b'[', Sym::Ht), (b'/', b'_', Sym::Wx), (b'\\', b'_', Sym::Wx), (b'\\', b'#', Sym::Digi),
             (b'I', b'&', Sym::IGate), (b'/', b'u', Sym::Truck), (b'\\', b's', Sym::Boat),
         ] {
-            assert_eq!(sym(t, c), want, "{}{}", t as char, c as char);
+            assert_eq!(sym(t, c).kind(), want.kind(), "{}{}", t as char, c as char);
+            // APRS-3.3: the symbol itself is kept as sent, for its icon
+            assert_eq!((sym(t, c).table, sym(t, c).code), (t, c));
         }
+        // anything outside APRS's characters is a person, as before
+        assert_eq!(sym(b'/', b' '), Sym::Ht);
+        assert_eq!(sym(b'a', b'>'), Sym::Ht);
+        assert_eq!(sym(b'A', b'['), Sym { table: b'A', code: b'[' });
+        assert_eq!(sym(b'A', b'[').overlay(), Some(b'A'));
+        assert_eq!(sym(b'\\', b'[').overlay(), None);
     }
 
     fn fix() -> Fix {
@@ -2538,6 +2554,30 @@ mod tests {
         assert_eq!(rx.inbound.unwrap().0.as_bytes(), b"VA7NET-9");
         let t = a.tick(100, Sending::All, true, b"VE3XYZ", None, &cfg, &mut out);
         assert_eq!(Frame::parse(&out[..t.len]).unwrap().info, b":VA7NET-9 :ack5");
+    }
+
+    /// APRS-58.1 (ferrite#577, the report's packet): the station inside third-party traffic is heard first, with
+    /// its own position and comment and the IGate as its via; the IGate is heard too, without the inner position.
+    #[test]
+    fn a_third_party_station_is_heard_with_its_own_position() {
+        let a = AprsLive::new();
+        let cfg = AprsCfg::DEFAULT;
+        let (f, n) = frame(b"IR3UGD-15", b"APDW17", &[b"WIDE1-1"], b"}IN3XXX-11>APLRG1,TCPIP,IR3UGD-15*:=L7)^5Q6?k# !GPayload message");
+        let rx = a.receive(&f[..n], 100, b"VE3XYZ", &cfg);
+        assert!(rx.changed);
+        let s = a.station(0).unwrap();
+        assert_eq!(s.call.as_bytes(), b"IN3XXX-11", "the station inside, newest");
+        assert!(s.pos.is_some(), "its own position");
+        assert_eq!(s.comment.as_bytes(), b"Payload message");
+        assert_eq!(s.via.as_bytes(), b"IR3UGD-15*", "passed on by the IGate");
+        let g = a.station(1).unwrap();
+        assert_eq!(g.call.as_bytes(), b"IR3UGD-15", "the IGate, heard on air");
+        assert!(g.pos.is_none() && g.comment.is_empty(), "not the inner station's position or comment");
+        // A third-party message (no position) adds no station of its own.
+        let (f, n) = frame(b"VE3IGT", b"APRS", &[], b"}VA7NET-9>APRS,TCPIP,VE3IGT*::VE3ABC   :Hi{5");
+        a.receive(&f[..n], 110, b"VE3XYZ", &cfg);
+        assert_eq!(a.station(0).unwrap().call.as_bytes(), b"VE3IGT");
+        assert_eq!(a.stations(), 3);
     }
 
     /// APRS-58: a reply-ack inside a third-party message acks ours too (APRS 1.1).

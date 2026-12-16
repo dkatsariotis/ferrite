@@ -265,6 +265,7 @@ impl Radio {
         // WATCH-17.5: each chip's squelch rising, from the decision this tick used (never a stale one)
         let mut rise = [false; 2];
         let mut scan_open = [false; SLOTS];
+        let mut scan_tone = [scan::Tone::Off; SLOTS];
         for n in 0..2u8 {
             let Some((s, _)) = self.tuned[n as usize] else { continue };
             if listening != Some(n) || s >= SLOTS as u8 {
@@ -386,6 +387,12 @@ impl Radio {
                 Check::Rssi => rssi > *fl + FAST_MARGIN_DB,
                 Check::Squelch => open,
             };
+            // SCAN-20.4 (decision 585): a channel scan's stop with a receive tone hits only once the chip hears it;
+            // range scans stop on any carrier, as before
+            if self.chans.is_on(s as usize) {
+                let tone = self.slots[s as usize].rx_tone;
+                scan_tone[s as usize] = scan::Tone::of(tone, !probing && radio_chip::tone_heard(tone, &st));
+            }
             if probing {
                 let (c, d) = self.chip(n).subtone_scan();
                 let heard = radio_chip::heard_tone(c, d, &ferrite_app::slot::CTCSS, &ferrite_app::slot::DCS);
@@ -408,14 +415,14 @@ impl Radio {
         if aprs_open != self.aprs_open_sent && crate::chan::DSP.try_send(ferrite_core::msg::DspCmd::Squelch(aprs_open)).is_ok() {
             self.aprs_open_sent = aprs_open;
         }
-        Heard { listening, sq, heard, toned, rise, scan_open }
+        Heard { listening, sq, heard, toned, rise, scan_open, scan_tone }
     }
 
     /// The receive tick's steps 2 and 3 (ferrite#465, likewise): the scans' steps on what the chips heard, and the
     /// watch turn.
     #[inline(never)]
     fn rx_turn(&mut self, now: u32, h: &Heard) -> Turn {
-        let Heard { listening, sq, heard, toned, rise, scan_open } = *h;
+        let Heard { listening, sq, heard, toned, rise, scan_open, scan_tone } = *h;
         crate::restart::mark_radio(ferrite_core::hangmark::radio::SCAN);
         // 2. Scans step while their slot has a chip, on the answer from that chip. Before the watch turn, so the
         // turn gives a step to the other band that band's chip in this tick (decision 166): after it, as until Oct
@@ -430,7 +437,7 @@ impl Radio {
             }
             let open = scan_open[i] && !deferred;
             let o = if self.chans.is_on(i) {
-                self.chans.tick(i, &mut self.scans[i], now, open)
+                self.chans.tick(i, &mut self.scans[i], now, open, scan_tone[i])
             } else {
                 let r = Range { skipped: if self.preset_slot as usize == i { &self.preset_skips[..self.preset_n as usize] } else { &[] }, ..self.ranges[i] };
                 self.scans[i].tick(&scan::Walk::Range(r), now, open)
@@ -613,6 +620,8 @@ pub(super) struct Heard {
     toned: [bool; 2],
     rise: [bool; 2],
     scan_open: [bool; SLOTS],
+    /// SCAN-20.4: each channel scan's stop's receive tone, and whether it is heard.
+    scan_tone: [scan::Tone; SLOTS],
 }
 
 /// What the receive tick's turn found ([`Radio::rx_turn`]), for the rest of the tick.

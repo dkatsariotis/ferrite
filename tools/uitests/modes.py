@@ -441,12 +441,12 @@ def strip_beside_the_broadcast(t):
         t.put_back(stopped)
 
 
-@test("BCR-29.4", where="radio", slow=True, pages=("Fm", "Home"))
-def sleep_timer_ends_the_fm_screen_only(t):
-    """The sleep timer at its shortest ends the FM screen's broadcast (home, a toast); a broadcast slot plays on
-    past it until tuned out. Radio only: half an hour of wall clock, which the simulator would spend the same way;
-    the host test (ferrite-app tests::bcast::sleep_timer_leaves_a_broadcast_slot_playing) runs it on the simulated
-    clock."""
+@test("BCR-29.4", "BCR-5", where="radio", slow=True, pages=("Home",))
+def sleep_timer_mutes_the_broadcast_slot(t):
+    """The sleep timer at its shortest quick-mutes the broadcast slot once its time is up (BCR-5, decision 352: there
+    is no FM screen; ferrite#610: this test still opened one); tuned out of the band, the broadcast ends. Radio
+    only: a quarter of an hour of wall clock; the host test (ferrite-app tests::bcast::sleep_timer_mutes_the_
+    broadcast_slot) runs it on the simulated clock."""
     u = t.keys("MENU 0 2 6 4")
     t.eq(u.sel["name"], "Sleep timer", "MENU 0 2 6 4")
     t.knob(1)
@@ -454,19 +454,17 @@ def sleep_timer_ends_the_fm_screen_only(t):
     t.note(f"sleep timer {shortest}")
     mins = float(shortest.split()[0])
     t.home()
-    u = t.keys("MENU 0 2 6")
-    t.eq(u.id, "Fm", "the FM screen")
-    u = t.wait(lambda u: u.id == "Home", timeout=mins * 60 + 10, what="the sleep timer ends the FM screen",
-               every=2.0)
-    t.check(u.state["fm"] == 0, "the broadcast ended", u.state)
-    t.cmd("slot A vfo 98.1" if t.sim else "slot A vfo 100.1")
-    t0 = time.time()
-    while time.time() - t0 < mins * 60 + 10:
-        u = t.ui(2.0)
-        t.check(u.state.get("fm") == 1 or u.cards["A"].get("state") == "muted", "the broadcast slot plays on",
-                (u.state, u.cards["A"]))
-    t.cmd(f"slot A vfo {QUIET}")
-    t.eq(t.ui(0.5).state["fm"], 0, "tuned out: it ends")
+    try:
+        t.cmd("slot A vfo 98.1" if t.sim else "slot A vfo 100.1")
+        t.cmd("slot A active")
+        t.check(t.ui(1.0).state.get("fm") == 1, "slot A plays the broadcast", t.ui().state)
+        u = t.wait(lambda u: u.cards["A"].get("state", "").lower() == "muted", timeout=mins * 60 + 10,
+                   what="the sleep timer mutes the broadcast slot", every=2.0)
+        t.cmd(f"slot A vfo {QUIET}")
+        t.eq(t.ui(0.5).state["fm"], 0, "tuned out: it ends")
+    finally:
+        t.cmd("set 0 2 6 4 Off")
+        t.cmd(f"slot A vfo {QUIET}")
 
 
 # ---- The band scope ----

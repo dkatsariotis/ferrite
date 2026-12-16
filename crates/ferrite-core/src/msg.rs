@@ -23,11 +23,13 @@ pub struct AudioFilters {
     pub rx_hpf: bool,
     /// 0 8 8 9: receive de-emphasis.
     pub deemph: bool,
+    /// 0 7 5 9 (SND-16): the receive noise gate (REG_28 bit 8), voice FM on the home slots only.
+    pub rx_gate: bool,
 }
 
 impl AudioFilters {
     /// Stock's: every filter in.
-    pub const STOCK: Self = AudioFilters { tx_hpf: true, preemph: true, rx_hpf: true, deemph: true };
+    pub const STOCK: Self = AudioFilters { tx_hpf: true, preemph: true, rx_hpf: true, deemph: true, rx_gate: true };
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,9 +81,9 @@ pub enum RadioCmd {
     /// The transmit timeout in seconds, 30-600 (TX-30, 0 8 1; sent at start-up and when it changes): the UI
     /// unkeys at it, the Radio task's sequencer 5 s later as the backstop.
     TxTimeout(u16),
-    /// Mic gain 1-9 (VOX-15, 0 8 3; sent at start-up and when it changes): REG_7D at every voice key-up
-    /// (`vox::mic_reg`).
-    MicGain(u8),
+    /// Mic gain and Speaker mic gain, 1-12 each (VOX-15, 0 8 3 1; VOX-15.4, 0 8 3 2; sent at start-up and when either
+    /// changes): REG_7D (and REG_2C above 9) at every voice key-up, by the mic it goes through (`vox::key_up_gain`).
+    MicGain(u8, u8),
     /// The beep volume, 1-5 (SND-3, 0 7 5 2; sent at start-up and when it changes): every beep's tone gain.
     BeepVol(u8),
     /// VOX (VOX-1 to VOX-5, VOX-13, VOX-14; 0 8 2): level 1-9, or 0 for off, and the tail in 100 ms. The Radio
@@ -220,6 +222,8 @@ pub enum RadioCmd {
     PermitStep { i: u8, hz: u16, ms: u16 },
     /// TONE-21.4: play the talk permit sequence on the speaker now, not keyed (0 7 5 7's preview).
     PermitPreview,
+    /// TONE-21.5 (0 7 5 8): the talk permit's volume, DAC levels from Beep volume's (`permit::level`).
+    PermitVol(i8),
     /// From the input task, not the UI: the side connector's speaker mic connected or removed, debounced
     /// ([`crate::acc`], SND-12). The Radio task switches PE1 to it and holds PB8 on while it is connected.
     Accessory(bool),
@@ -254,7 +258,7 @@ pub struct XbCfg {
     /// Hang time in 0.1 s (0 - 3 s).
     pub hang_ds: u8,
     /// Bit 0 tone gate, bit 1 CW ID (its own setting, off by default: stock's repeater sends none, and users
-    /// may ID themselves; decision 94), bit 2 speaker.
+    /// may ID themselves; decision 94), bit 2 speaker, bits 3..4 direction (0 both, 1 side1->side2, 2 side2->side1).
     pub flags: u8,
 }
 
@@ -262,7 +266,42 @@ impl XbCfg {
     pub const TONE_GATE: u8 = 1;
     pub const ID: u8 = 2;
     pub const SPEAKER: u8 = 4;
+    pub const DIR_SHIFT: u8 = 3;
+    pub const DIR_MASK: u8 = 3 << Self::DIR_SHIFT;
     pub const DEFAULT: XbCfg = XbCfg { side1: 0, side2: 1, power: 0, timeout_10s: 18, hang_ds: 10, flags: XbCfg::TONE_GATE };
+
+    /// Direction: 0 both, 1 side 1 -> side 2, 2 side 2 -> side 1.
+    pub const fn dir(self) -> u8 {
+        let d = (self.flags & Self::DIR_MASK) >> Self::DIR_SHIFT;
+        if d > 2 { 0 } else { d }
+    }
+
+    pub fn set_dir(&mut self, dir: u8) {
+        let d = if dir > 2 { 0 } else { dir };
+        self.flags = (self.flags & !Self::DIR_MASK) | (d << Self::DIR_SHIFT);
+    }
+
+    pub const fn one_way(self) -> bool {
+        self.dir() != 0
+    }
+
+    /// Whether side `from` (0 or 1) is allowed to trigger a relayed transmission.
+    pub const fn allows_from(self, from: u8) -> bool {
+        match self.dir() {
+            1 => from == 0,
+            2 => from == 1,
+            _ => true,
+        }
+    }
+
+    /// In one-way mode, the receive-only downlink side (0 or 1) that plays on the local speaker instead of relaying.
+    pub const fn rx_only_side(self) -> Option<u8> {
+        match self.dir() {
+            1 => Some(1),
+            2 => Some(0),
+            _ => None,
+        }
+    }
 }
 
 /// A slot setting carried by [`RadioCmd::SlotParam`]. Values are the UI's indexes, documented per variant.
@@ -1074,8 +1113,9 @@ pub struct Device {
     /// squelch opening to the capture running, ms (PWR-26.9.1); then the AFSK captures started and the times the
     /// demodulator heard 1200-baud data, the capture halves lost, the longest wait for and work on a half, and the
     /// longest run of the Radio and input executors above it while capturing, us, and their runs over 1.5 ms; the last
-    /// capture's squelch lag, tick period and first data, ms (APRS-56.4): the readback's `decode` line.
-    pub decode: [u32; 18],
+    /// capture's squelch lag, tick period and first data, ms (APRS-56.4); last, in every build, the captures found
+    /// dead and started again (APRS-56.7): the readback's `decode` line.
+    pub decode: [u32; 19],
     /// SAFE-8.2 (decision 364): what this start follows: 0 an ordinary start, 1 a hang (the watchdog), else the
     /// fault's address (the high bit set when unknown); and the restarts in a row. The readback's `restart` line.
     pub restart: [u32; 2],

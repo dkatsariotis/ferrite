@@ -12,10 +12,10 @@ use ferrite_fuzzkit::{mutate, Fuzz, Rng};
 use std::sync::OnceLock;
 use std::vec::Vec;
 
-const TYPES: [u8; 41] = [
+const TYPES: [u8; 42] = [
     msg::HELLO, msg::INFO, msg::AUTH, msg::READ, msg::WRITE, msg::DELETE, msg::BEGIN, msg::END, msg::USED, msg::READ_MANY,
     msg::WRITE_MANY, msg::STREAM, msg::STREAM_MORE, msg::LOG_READ, msg::SLOT, msg::BAUD, msg::REBOOT, msg::CMD, msg::MORE,
-    msg::KEY, msg::UI, msg::STATE, msg::TUNE, msg::BEACON, msg::PHONE_POS, msg::FIXED_POS, msg::SUBSCRIBE, msg::EVENT, msg::HEARD,
+    msg::KEY, msg::UI, msg::STATE, msg::TUNE, msg::BEACON, msg::PHONE_POS, msg::FIXED_POS, msg::ACARS, msg::SUBSCRIBE, msg::EVENT, msg::HEARD,
     msg::MSGS, msg::MSG_SEND, msg::MSG_STOP, msg::MSG_DELETE, msg::MSG_READ, msg::AUDIO, msg::STOCK_RESTORE, msg::DATA_READ,
     msg::DATA_WRITE, msg::CLOCK, msg::SSB_WRITE, 0x7F,
 ];
@@ -291,6 +291,20 @@ fn request(r: &mut Rng) -> (u8, Vec<u8>) {
             let n = r.below(9);
             p.extend(r.bytes(n));
             p
+        }
+        msg::ACARS => {
+            // LINK-77: empty, an index and an offset near and past the list's and its text's ends, or a wrong length
+            match r.below(4) {
+                0 => Vec::new(),
+                1 | 2 => {
+                    let at = *r.pick(&[0u16, 1, 193, 194, 220, 1759, 1760, 2400, u16::MAX]);
+                    std::vec![*r.pick(&[0u8, 1, 10, 15, 16, 255]), at as u8, (at >> 8) as u8]
+                }
+                _ => {
+                    let n = r.len(8);
+                    r.bytes(n)
+                }
+            }
         }
         msg::SLOT | msg::TUNE => {
             let mut p = std::vec![r.below(4) as u8, if ty == msg::TUNE { r.below(20) as u8 } else { r.byte() }];

@@ -16,7 +16,7 @@ fn snd_15_a_change_tells_the_radio() {
         start.push(c);
     }
     assert!(start.contains(&RadioCmd::AudioFilters(AudioFilters::STOCK)), "sent at start-up");
-    let off = |n: u8| AudioFilters { tx_hpf: n < 1, preemph: n < 2, rx_hpf: n < 3, deemph: n < 4 };
+    let off = |n: u8| AudioFilters { tx_hpf: n < 1, preemph: n < 2, rx_hpf: n < 3, deemph: n < 4, rx_gate: true };
     for n in 1..=4u8 {
         t.cmds();
         assert!(crate::screens::groups::change(&mut t.app, &[8, 8, 5 + n], 1));
@@ -25,4 +25,34 @@ fn snd_15_a_change_tells_the_radio() {
     let mut b = ferrite_ui::text::Buf::<24>::new();
     crate::screens::groups::wired(&t.app, &Device::default(), &[8, 8, 9], &mut b);
     assert_eq!(b.as_bytes(), b"Off");
+}
+
+/// SND-16 (decision 583, ferrite#468, ferrite#630): 0 7 5 9, the receive noise gate, is On by default (stock's) and
+/// goes to the Radio task with the filters; Off is kept across a save and load at the record's end, and a record from
+/// before it reads On.
+#[test]
+fn snd_16_noise_gate_setting() {
+    use crate::persist::{Persist, SliceSource, Sink};
+    struct V(Vec<u8>);
+    impl Sink for V {
+        fn put(&mut self, b: &[u8]) {
+            self.0.extend_from_slice(b);
+        }
+    }
+    let mut t = T::new();
+    assert!(t.app.set.rx_gate && t.app.set.audio_filters().rx_gate, "On by default");
+    t.cmds();
+    assert!(crate::screens::groups::change(&mut t.app, &[7, 5, 9], 1));
+    assert!(t.cmds().contains(&RadioCmd::AudioFilters(AudioFilters { rx_gate: false, ..AudioFilters::STOCK })), "Off told at once");
+    let mut b = ferrite_ui::text::Buf::<24>::new();
+    crate::screens::groups::wired(&t.app, &Device::default(), &[7, 5, 9], &mut b);
+    assert_eq!(b.as_bytes(), b"Off");
+    let mut v = V(Vec::new());
+    t.app.set.save(&mut v);
+    let mut back = crate::settings::Settings::DEFAULT;
+    back.load(&mut SliceSource(&v.0));
+    assert!(!back.rx_gate, "kept");
+    let mut old = crate::settings::Settings::DEFAULT;
+    old.load(&mut SliceSource(&v.0[..v.0.len() - crate::persist::BYTES_0915]));
+    assert!(old.rx_gate, "an older record: On");
 }

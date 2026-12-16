@@ -44,7 +44,7 @@ fn calc_now(period: u32, counter: u16) -> u64 {
 
 /// Start the timer; `prio` is its NVIC priority (0-15).
 pub fn init(prio: u8) {
-    modify(CRM_APB1EN, 0, CRM_APB1_TMR3);
+    super::modify_shared(CRM_APB1EN, 0, CRM_APB1_TMR3);
     wr(TMR3 + TMR_CTRL1, 0);
     wr(TMR3 + TMR_DIV, super::clock::tree().tmr_div(TICK_HZ));
     wr(TMR3 + TMR_PR, 0xFFFF);

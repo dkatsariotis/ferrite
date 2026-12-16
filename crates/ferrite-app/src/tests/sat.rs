@@ -756,3 +756,25 @@ fn remote_ptt_refused_on_the_satellite_screens() {
     assert!(t.app.radio.keyed.is_none(), "nothing keyed");
     assert!(!sat_cmds(&mut t).iter().any(|c| matches!(c, RadioCmd::Transmit { .. } | RadioCmd::SatUp(_))), "nothing transmitted");
 }
+
+/// SAT-10.1, APRS-18 (Discord report, 0.9.14): satellite mode opened with C the active APRS slot: PTT on the pass page
+/// keys the uplink, never opens Send Message.
+#[test]
+fn ptt_on_a_pass_keys_with_c_the_aprs_slot() {
+    let p = a_pass(1);
+    let mut t = sat_app(p.aos + 120);
+    t.app.set_aprs_mode(true);
+    t.app.active = crate::aprs::APRS_SLOT;
+    assert!(t.app.aprs_slot(t.app.active));
+    t.open(crate::screens::nav::Dest::Satellites);
+    t.wait(3000);
+    t.app.sat.cur = Some(p);
+    t.app.screen = Screen::Sat(SatScr::pass_of(&p));
+    t.wait(1100);
+    let _ = t.cmds();
+    let s = store();
+    t.app.key_down(Key::Ptt(ferrite_core::keys::PTT_A), t.t, &s);
+    assert!(matches!(t.app.screen(), Screen::Sat(_)), "still on the pass: {:?}", t.app.screen());
+    assert_eq!(t.app.radio.keyed, Some(crate::sat::SAT_SLOT), "the uplink keyed");
+    t.app.key_up(Key::Ptt(ferrite_core::keys::PTT_A), t.t, &s);
+}

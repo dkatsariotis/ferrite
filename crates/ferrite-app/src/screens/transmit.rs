@@ -27,8 +27,8 @@ use ferrite_ui::text::Buf;
 use ferrite_ui::widgets as w;
 use ufmt::uwrite;
 
-/// TX-30.2: the timeout bar turns to its warning colour this long before the timeout (the pre-alert is the bar,
-/// decision 249); the timeout itself is 0 8 1 (`Settings::tx_timeout_s`).
+/// TX-30.2: the timeout bar turns to its warning colour this long before the timeout (decision 249; the Radio task's
+/// beep 30 s before it is TX-30.6's); the timeout itself is 0 8 1 (`Settings::tx_timeout_s`).
 pub const PREALERT_S: u32 = 10;
 /// The emergency prompt waits this long for the second PTT (TX-3).
 pub const EMERGENCY_MS: u32 = 5000;

@@ -368,9 +368,10 @@ def hf_mode_relay_and_si(t):
 
 @test("HF-33", "BCR-19", "PWR-6", needs=("bench",), where="radio", slow=True, pages=("Hf", "Home"))
 def battery_save_beside_the_si4732(t):
-    """Battery Save Level 1 with the SI4732 playing: the BK4829s keep their sleep cycle (REG_30 0 and 0xBFF1 seen),
-    the SI4732 stays awake (it answers); with a broadcast slot playing the band's receive select (PB0/PE12) stays
-    on through the sleeps, and the broadcast plays on (40 s without a key)."""
+    """Battery Save Level 1 with the SI4732 playing and B watched: the BK4829s stay awake (BCR-19, decision 413:
+    each sleep and wake clicked in the broadcast; ferrite#610: this test still expected decision 73's sleep cycle),
+    so chip 0 reads REG_30 0xBFF1 throughout, never 0; a band receive select (PB0/PE12) stays on, the SI4732 stays
+    awake (it answers), and the broadcast plays on (40 s without a key)."""
     t.bench()
     stopped = quiet(t, watch="A+B", bsave="Level 1")
     try:
@@ -381,8 +382,8 @@ def battery_save_beside_the_si4732(t):
         time.sleep(40)
         s = samples(lambda: (t.bk(0, 0x30), t.pin("PB0"), t.pin("PE12")), 4)
         vals = {v[0] for _, v in s}
-        t.check(AWAKE in vals and 0 in vals, "chip 0 (B, watched) sleeps and wakes", sorted(vals))
-        t.check(all(v[1] or v[2] for _, v in s), "a receive select stays on through the sleeps", s[:6])
+        t.check(vals == {AWAKE}, "chip 0 (B, watched) stays awake beside the broadcast (BCR-19)", sorted(vals))
+        t.check(all(v[1] or v[2] for _, v in s), "a receive select stays on", s[:6])
         u = t.ui()
         t.check(u.state.get("fm") == 1, "the broadcast plays on", u.state)
         ok, out = t.cmd_err("si 10 00")

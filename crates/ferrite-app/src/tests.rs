@@ -180,8 +180,9 @@ fn ram_is_small() {
     // to 2440; the active channel's place on home, found once, not per frame (HOME-19: 12 bytes), 16 with padding,
     // to 2456; the channel last used in the 8 most recent zones (CHAN-11.1: 6 bytes each), to 2504; the inbox's
     // pages counted once per data version (INBOX-6.2: 8 bytes), to 2512; the APRS settings' 70 cm frequency
-    // (APRS-15.4: 2 bytes) and smart beaconing's preset and values (APRS-24.2: 8 bytes), 16 with padding, to 2528
-    assert!(n <= 2528, "App is {n} bytes");
+    // (APRS-15.4: 2 bytes) and smart beaconing's preset and values (APRS-24.2: 8 bytes), 16 with padding, to 2528;
+    // Speaker mic gain in the settings (VOX-15.4: 1 byte), 8 with padding, to 2536
+    assert!(n <= 2536, "App is {n} bytes");
     let s = core::mem::size_of::<crate::settings::Settings>();
     std::println!("Settings: {s} bytes");
     assert!(s <= 512, "Settings is {s} bytes");
@@ -871,6 +872,12 @@ fn status_value_change_redraws_its_row_only() {
             let ok = |w: &(i32, i32, i32, i32)| w.3 < 20 || (w.1 >= 182 && w.3 <= 199) || (w.1 >= y0 && w.3 <= y1);
             assert!(wins.iter().all(ok), "rows 9 and 11 and the status bar only: {wins:?}");
             assert!(px <= 3 * ROW_PX, "{px} px");
+            continue;
+        }
+        if row == 14 {
+            // SBAR-9.2: the battery's row and the status bar's number over the icon (its right part, 98 x 19)
+            assert!(wins.iter().all(|w| w.3 < 20 || (w.1 >= y0 && w.3 <= y1)), "row 14 and the status bar only: {wins:?}");
+            assert!(px > 0 && px <= ROW_PX + 98 * 19, "{px} px");
             continue;
         }
         if row == 13 {

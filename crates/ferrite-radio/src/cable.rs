@@ -3,14 +3,50 @@
 //! - **Keyed (TX-43, TX audit F9):** nothing is sent, so a bias resistor from pin 11 never carries data into the
 //!   transmitted audio. The link task asks before every byte; the Radio task marks the radio keyed just before the
 //!   key-up plan runs, so a byte in flight is the most that can overlap.
-//! - **Speaker mic (SND-14, decision 535):** no hold. The cable answers with one connected, as stock answers its
-//!   programming software (stock puts PC10 on the UART for it whatever PC15 says); the UART idles high, the bias
-//!   Radtel's speaker mics take from pin 11, and nothing is sent while keyed (above).
+//! - **Speaker mic (SND-14, decision 578, ferrite#640):** as stock. Radtel's speaker mics take their mic bias from
+//!   pin 11 (PC10, UART4 TX); stock holds PC10 as a GPIO output high and puts it on the UART only for a programming
+//!   session. With a speaker mic in, PC10 is held high and nothing is sent ([`Bias`]); the UART still receives, and
+//!   a link session on the cable (Console's `HELLO`, which a speaker mic never sends) puts the pin back on the UART
+//!   while it lasts, so a programming cable the radio takes for a speaker mic still answers (ferrite#421, the
+//!   reason decision 535 had dropped decision 146's hold).
+
+/// A speaker mic in the side connector (SND-12): the input task's debounced state (`acc`, [`ferrite_core::acc`]'s
+/// packed byte), or PC15 reading low (`pc15_low`) while that is still being decided (the boot check, a change), so
+/// the cable goes quiet at the first sign of one.
+pub fn spkmic(acc: u8, pc15_low: bool) -> bool {
+    use ferrite_core::acc::{CHANGING, ON};
+    acc & ON != 0 || acc & CHANGING != 0 && pc15_low
+}
+
+/// SND-14: the cable's transmit pin (PC10) held high as a GPIO, the cable sending nothing: a speaker mic in
+/// ([`spkmic`]) and no link session on the cable (`session`: a valid link frame within the session's time).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Bias {
+    quiet: bool,
+}
+
+impl Bias {
+    /// The state for this turn; `Some(quiet)` when it changes (the link task then moves the pin: held high, what
+    /// waits dropped; or back on the UART).
+    pub fn step(&mut self, spkmic: bool, session: bool) -> Option<bool> {
+        let quiet = spkmic && !session;
+        (quiet != self.quiet).then(|| {
+            self.quiet = quiet;
+            quiet
+        })
+    }
+
+    /// The pin is held: nothing may be sent, and what is put for the cable is dropped.
+    pub fn quiet(&self) -> bool {
+        self.quiet
+    }
+}
 
 /// Whether the cable may send a byte now. `dry`: the PA drive held at 0 (the `tx-dry` build, or Dry TX on: TX-48),
-/// where the bench reads the chips over the cable while keyed (`research/tx-vs-stock.md` section 6), so keying holds nothing.
-pub fn may_send(keyed: bool, dry: bool) -> bool {
-    dry || !keyed
+/// where the bench reads the chips over the cable while keyed (`research/tx-vs-stock.md` section 6), so keying holds
+/// nothing. `quiet`: SND-14's hold ([`Bias::quiet`]), in every build, Dry TX or not.
+pub fn may_send(keyed: bool, dry: bool, quiet: bool) -> bool {
+    !quiet && (dry || !keyed)
 }
 
 /// Software flow control for a terminal program sending a file (the terminal's `load`, TERM-13), on the cable and
@@ -70,6 +106,41 @@ impl Flow {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ferrite_core::acc::{CHANGING, ON};
+
+    /// SND-14 (decision 578, ferrite#640): a speaker mic detected holds the pin high and the cable sends nothing,
+    /// keyed or not, Dry TX or not; PC15 low while the detect is still deciding counts.
+    #[test]
+    fn speaker_mic_holds_the_cable() {
+        assert!(spkmic(ON, false) && spkmic(CHANGING, true) && !spkmic(CHANGING, false) && !spkmic(0, true));
+        let mut b = Bias::default();
+        assert_eq!(b.step(false, false), None, "no speaker mic: the UART's");
+        assert!(may_send(false, false, b.quiet()));
+        assert_eq!(b.step(spkmic(ON, false), false), Some(true), "plugged in: held");
+        assert_eq!(b.step(true, false), None);
+        for (keyed, dry) in [(false, false), (true, false), (false, true), (true, true)] {
+            assert!(!may_send(keyed, dry, b.quiet()), "nothing sent: keyed {keyed}, dry {dry}");
+        }
+        assert_eq!(b.step(false, false), Some(false), "unplugged: back on the UART");
+        assert!(may_send(false, false, b.quiet()));
+    }
+
+    /// SND-14.2, ferrite#421: a programming cable the radio takes for a speaker mic. Console's `HELLO` (a link
+    /// session) puts the pin back on the UART so the radio answers; held again once the session ends, and an unplug
+    /// mid-session leaves it on the UART.
+    #[test]
+    fn a_link_session_takes_the_pin_back() {
+        let mut b = Bias::default();
+        assert_eq!(b.step(true, false), Some(true));
+        assert_eq!(b.step(true, true), Some(false), "HELLO: the UART's");
+        assert!(may_send(false, false, b.quiet()), "the answer goes");
+        assert!(!may_send(true, false, b.quiet()), "TX-43 still holds it while keyed");
+        assert_eq!(b.step(true, true), None);
+        assert_eq!(b.step(true, false), Some(true), "the session over: held again");
+        assert_eq!(b.step(true, true), Some(false));
+        assert_eq!(b.step(false, true), None, "unplugged in a session: stays on the UART");
+        assert_eq!(b.step(false, false), None);
+    }
 
     /// TERM-13, TERM-13.1: a file sent too fast is paused with XOFF (64 bytes waiting) and let go with XON (32).
     #[test]

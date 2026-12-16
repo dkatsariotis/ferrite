@@ -517,9 +517,9 @@ mod tests {
         assert_eq!(mic_amp_percent(1100), 100);
         assert_eq!(mic_amp_percent(0xFFFF), 100, "past full scale: full");
         // TX-12.5: the gain applied moves it; Mic gain 9 (0x3F, 34) is the scale's own; silence stays empty
-        use crate::vox::{mic_reg_for, PRE_STOCK};
+        use crate::vox::{mic_regs, PRE_STOCK};
         let at = |amp, g| {
-            let (m, p) = mic_reg_for(g, false);
+            let (m, p) = mic_regs(g);
             super::mic_meter(amp, m, p)
         };
         assert_eq!(at(263, 9), mic_amp_percent(263), "at 9 as before");

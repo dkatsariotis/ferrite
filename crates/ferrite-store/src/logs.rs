@@ -456,11 +456,12 @@ pub fn msg_is_open(b: &[u8; REC as usize]) -> bool {
 
 // ---- the heard list (APRS-4) ----
 
-/// Where a heard row's body ends: flags (11), call (12..22), symbol (22), position (23..31), course and speed
-/// (31..35), altitude (35..39), the digipeater (39..49), comment (49..89), times heard (89..91), FX.25 (91), the Mic-E
-/// device (92, 0xFF none, APRS-5.2; the CRC covers it, so rows written before it fail their check). The flags'
-/// high nibble is the Mic-E status (APRS-5.3; 0 none, as rows written before it read).
-pub const HEARD_END: usize = 93;
+/// Where a heard row's body ends: flags (11), call (12..22), the symbol's code (22), position (23..31), course and
+/// speed (31..35), altitude (35..39), the digipeater (39..49), comment (49..89), times heard (89..91), FX.25 (91), the
+/// Mic-E device (92, 0xFF none, APRS-5.2), the symbol's table (93, APRS-3.3: rows written before it, with a kind in
+/// 22 and no table, fail their check: the heard list starts again once). The flags' high nibble is the Mic-E status
+/// (APRS-5.3; 0 none, as rows written before it read).
+pub const HEARD_END: usize = 94;
 /// What a queued row carries: the body (11..92).
 pub const HEARD_JOB: usize = HEARD_END - BODY;
 
@@ -469,7 +470,7 @@ pub fn heard_job(s: &Station) -> [u8; HEARD_JOB] {
     let mut r = [0u8; REC as usize];
     r[11] = s.pos.is_some() as u8 | (s.course.is_some() as u8) << 1 | (s.alt_m.is_some() as u8) << 2 | (s.fx25.is_some() as u8) << 3 | (s.mic_e & 15) << 4;
     put(&mut r[12..22], &s.call);
-    r[22] = s.sym as u8;
+    (r[22], r[93]) = (s.sym.code, s.sym.table); // APRS-3.3
     let p = s.pos.unwrap_or_default();
     r[23..27].copy_from_slice(&p.lat.to_le_bytes());
     r[27..31].copy_from_slice(&p.lon.to_le_bytes());
@@ -514,7 +515,7 @@ pub fn heard_decode(b: &[u8; REC as usize], ago_s: u32) -> Station {
     }
     Station {
         call: text(&b[12..22]),
-        sym: Sym::ALL[(b[22] as usize).min(Sym::ALL.len() - 1)],
+        sym: Sym::new(b[93], b[22]),
         pos: (f & 1 != 0).then(|| Pos { lat: u32_at(b, 23) as i32, lon: u32_at(b, 27) as i32 }),
         ago_s,
         via,

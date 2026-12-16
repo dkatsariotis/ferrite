@@ -77,6 +77,12 @@ pub const REACQUIRE_MS: u32 = 60;
 /// long, no looks at the other slots, for the digipeat or ack that follows.
 pub const AFTER_TX_MS: u32 = 1_000;
 
+/// APRS-21.5 (bench, Dec 12, 2026): after the APRS slot's squelch closes, it keeps its chip and the receive path
+/// this long (the APRS capture's own tail, `msg::SQ_TAIL_MS`), so a packet right behind (a digipeater's copy, a
+/// busy channel) isn't cut. The hop went to the other slot's turn at once, and a packet starting in that turn lost
+/// its first 150 ms: 1 of 12 packets 100 ms apart decoded, 12 of 12 with the other slot off.
+pub const PRIO_TAIL_MS: u32 = 300;
+
 /// What the engine is told each tick.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cfg {
@@ -169,7 +175,10 @@ pub struct Watch {
     closed_at: [u32; SLOTS],
     /// Closed within [`HOLD_MS`], a bit per slot.
     recent: u8,
-    pause_until: Option<u32>,
+    /// When the pause ends (ms); 0: no pause (a plain u32: room for `pause_keep` in the same 56 bytes).
+    pause_until: u32,
+    /// WATCH-16.3: the slots the pause keeps listening besides the active one (the one that transmitted).
+    pause_keep: u8,
     /// Each chip listened to at the last turn, and since when (its [`REACQUIRE_MS`]).
     listening: [bool; 2],
     got: [u32; 2],
@@ -187,7 +196,7 @@ fn after(now: u32, t: u32) -> bool {
 
 impl Watch {
     pub const fn new() -> Self {
-        Watch { on: [None; 2], since: [0; 2], open: 0, closed_at: [0; SLOTS], recent: 0, pause_until: None, listening: [false; 2], got: [0; 2], last: [0; 2], after_tx: None, rising: [false; 2] }
+        Watch { on: [None; 2], since: [0; 2], open: 0, closed_at: [0; SLOTS], recent: 0, pause_until: 0, pause_keep: 0, listening: [false; 2], got: [0; 2], last: [0; 2], after_tx: None, rising: [false; 2] }
     }
 
     /// Pause for `secs` (WATCH-6, WATCH-16); 0 resumes now.
@@ -196,8 +205,11 @@ impl Watch {
         self.after_tx = Some(now);
     }
 
-    pub fn pause(&mut self, now: u32, secs: u16) {
-        self.pause_until = (secs > 0).then(|| now.wrapping_add(secs as u32 * 1000));
+    /// WATCH-16, WATCH-6: watch paused `secs` from `now` (0 resumes it); `keep`: the slots it keeps listening
+    /// besides the active one (WATCH-16.3: the slot that transmitted, for PTT B), where they are watched.
+    pub fn pause(&mut self, now: u32, secs: u16, keep: u8) {
+        self.pause_until = if secs > 0 { now.wrapping_add(secs as u32 * 1000).max(1) } else { 0 };
+        self.pause_keep = keep;
     }
 
     /// Squelch open on a slot, as last heard.
@@ -248,6 +260,13 @@ impl Watch {
                 // A priority slot has no hold after it closes (APRS-21.1: the packet ended).
                 self.closed_at[s as usize] = now;
                 self.recent |= 1 << s;
+            } else if self.open(s) && !sq[n] {
+                // APRS-21.5: but a short tail, for the packet right behind: APRS-21.4's window, ending PRIO_TAIL_MS
+                // from now (our own frame's longer window, if one runs, is left as it is; no RAM of its own)
+                let from = now.wrapping_sub(AFTER_TX_MS - PRIO_TAIL_MS);
+                if self.after_tx.is_none_or(|t| (from.wrapping_sub(t) as i32) > 0) {
+                    self.after_tx = Some(from);
+                }
             }
             self.open = self.open & !(1 << s) | (sq[n] as u8) << s;
         }
@@ -266,19 +285,20 @@ impl Watch {
         if (0..SLOTS).any(|s| set & 1 << s != 0 && relay(s) != base) {
             (set, out.cancelled) = (1 << active & !c.off, true);
         }
-        if self.pause_until.is_some_and(|t| after(now, t)) {
-            self.pause_until = None;
+        if self.pause_until != 0 && after(now, self.pause_until) {
+            self.pause_until = 0;
         }
         if keyed {
             (set, out.paused) = (1 << active & !c.off, true);
-        } else if self.pause_until.is_some() {
+        } else if self.pause_until != 0 {
             // WATCH-16.1: the pause after a transmission (or #) keeps the APRS slot listening, so APRS isn't deaf
             // for its 30 s
-            (set, out.paused) = ((1 << active | c.aprs & set) & !c.off, true);
+            (set, out.paused) = ((1 << active | (c.aprs | self.pause_keep) & set) & !c.off, true);
         }
         out.dropped = watched & !set;
         self.open &= set;
         let prio = c.prio & set;
+        // APRS-21.4's window after our own frame, and APRS-21.5's shorter one after the priority slot closed
         let after = !keyed && self.after_tx.is_some_and(|t| now.wrapping_sub(t) < AFTER_TX_MS);
         if !after && !keyed {
             self.after_tx = None;
@@ -732,7 +752,7 @@ mod tests {
         for fc in [mhz(144) + 39_000, mhz(445)] {
             let mut w = Watch::new();
             let c = Cfg { set: 0b111, freq: [mhz(146) + 52_000, mhz(147), fc], aprs: 0b100, prio: 0b100, first: true, ..cfg() };
-            w.pause(0, 30);
+            w.pause(0, 30, 0);
             let (mut on_b, mut on_c) = (0, 0);
             for t in (0..10_000).step_by(10) {
                 let o = w.tick(t, &c, [false; 2], false);
@@ -743,6 +763,29 @@ mod tests {
             assert!(on_c > 300 && on_b == 0, "C {on_c} ticks, B {on_b}");
             assert!(!w.tick(10_000, &c, [false; 2], true).chip.contains(&Some(2)), "keyed: the active slot alone");
         }
+    }
+
+    /// WATCH-16.3 (ferrite#555, a Discord report): after PTT B (B transmitted, A active) the pause keeps B
+    /// listening with A, for the reply on B; C stays paused. Before, it kept the active slot alone, so the slot
+    /// just used was the one paused.
+    #[test]
+    fn pause_after_ptt_b_keeps_b() {
+        let mut w = Watch::new();
+        let c = Cfg { set: 0b111, ..cfg() }; // A 2 m and C airband share chip 0; B 70 cm on chip 1
+        w.pause(0, 30, 0b010);
+        let (mut on_b, mut on_c) = (0, 0);
+        for t in (0..5_000).step_by(10) {
+            let o = w.tick(t, &c, [false; 2], false);
+            assert!(o.paused);
+            on_b += o.chip.contains(&Some(1)) as u32;
+            on_c += o.chip.contains(&Some(2)) as u32;
+        }
+        assert!(on_b > 400 && on_c == 0, "B {on_b} ticks, C {on_c}");
+        // an unwatched slot that transmitted isn't added
+        let mut w = Watch::new();
+        w.pause(0, 30, 0b010);
+        let c = Cfg { set: 0b001, ..cfg() };
+        assert!(!(0..1_000).step_by(10).any(|t| w.tick(t, &c, [false; 2], false).chip.contains(&Some(1))), "B not watched");
     }
 
     /// WATCH-2, WATCH-17: slots sharing a chip take turns on it, 150 ms on the active slot and 70 ms on each
@@ -829,12 +872,12 @@ mod tests {
         let o = w.tick(0, &c, [false; 2], true);
         assert!(o.paused);
         assert_eq!(o.chip, [Some(0), None]);
-        w.pause(0, 30);
+        w.pause(0, 30, 0);
         assert!(w.tick(29_999, &c, [false; 2], false).paused);
         let o = w.tick(30_000, &c, [false; 2], false);
         assert!(!o.paused && o.chip[1] == Some(1));
-        w.pause(31_000, 60);
-        w.pause(32_000, 0);
+        w.pause(31_000, 60, 0);
+        w.pause(32_000, 0, 0);
         assert!(!w.tick(32_000, &c, [false; 2], false).paused, "a key resumes");
     }
 
@@ -1273,7 +1316,7 @@ mod sim {
 
     /// APRS-21.1 (decision 181): C with priority (APRS mode or KISS), its squelch's open delay 0, catches a 1.2 s
     /// frame within its 300 ms of flags wherever it starts during A's turn (and with B watched on chip 1 too), keeps
-    /// chip 0 and the receive path to the frame's end, and A has chip 0 back soon after.
+    /// chip 0 and the receive path to the frame's end and its tail (APRS-21.5), and A has chip 0 back soon after.
     #[test]
     fn aprs_priority_catches_and_holds_a_frame() {
         for (set, within) in [(0b101, 200), (0b111, 260)] {
@@ -1285,7 +1328,7 @@ mod sim {
                 assert!(t - start <= within, "set {set:03b}: frame at {start} caught after {} ms", t - start);
                 assert!(t + held >= end, "set {set:03b}: frame at {start} held only to {}", t + held);
                 let back = st.iter().find(|x| x.t >= end && x.chip[0] == Some(0) && x.path == Some(0)).map(|x| x.t);
-                assert!(back.is_some_and(|b| b <= end + 200), "set {set:03b}: A back at {back:?}, frame ended {end}");
+                assert!(back.is_some_and(|b| b <= end + PRIO_TAIL_MS + 200), "set {set:03b}: A back at {back:?}, frame ended {end}");
             }
             // Without a carrier every slot still has its turns: A about half the time or more.
             let st = run(&c, &[], settle(0b100), 3_000);
@@ -1293,6 +1336,24 @@ mod sim {
             assert!(a * 2 >= st.len() * 45 / 50, "set {set:03b}: A listened {a} of {} ticks", st.len());
             if set & 2 != 0 {
                 assert!(st.iter().any(|x| x.path == Some(1)), "B still has its turns");
+            }
+        }
+    }
+
+    /// APRS-21.5 (bench, Dec 12, 2026): a frame right behind another (100 ms of no carrier between: a digipeater's
+    /// copy, a busy channel) is caught early in its flags as the first was, wherever the first started, with A
+    /// beside it on the shared chip. Without the tail the hop gave A its turn when the first closed, and the second
+    /// lost its first 150 ms (black: 1 of 12 packets decoded).
+    #[test]
+    fn aprs_frame_right_behind_another_is_caught() {
+        for set in [0b101, 0b111] {
+            let c = aprs(set, 0b100);
+            for start in (1_000..1_600).step_by(10) {
+                let (end1, start2) = (start + 400, start + 500);
+                let carriers = [Carrier { freq: APRS, start, end: end1 }, Carrier { freq: APRS, start: start2, end: start2 + 400 }];
+                let st = run(&c, &carriers, settle(0b100), start2 + 1_000);
+                let (t, _) = caught(&st, 2, start2).unwrap_or_else(|| panic!("set {set:03b}: second frame at {start2} missed"));
+                assert!(t - start2 <= 40, "set {set:03b}: second frame at {start2} caught after {} ms", t - start2);
             }
         }
     }

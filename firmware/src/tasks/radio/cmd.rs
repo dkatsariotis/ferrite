@@ -57,7 +57,7 @@ impl Radio {
             RadioCmd::Broadcast(b) => {
                 self.seek_cancel(); // a station, AM or off ends a seek
                 // Errors: the UI shows no station. The cable log (TERM-28) says what the SI4732 did.
-                let r = broadcast(&mut self.si, b, self.si_opts).await;
+                let r = self.broadcast(b).await;
                 // BCR-2, BCR-5: FM's live report (frequency, signal, stereo, RDS) from here on; the tick polls it.
                 self.fm = match (b, &r) {
                     (BroadcastCmd::Off, _) | (BroadcastCmd::Am(_), _) | (_, Err(_)) => None,
@@ -100,7 +100,7 @@ impl Radio {
                     self.tune_chip(n, None).await;
                 }
                 self.seek_cancel();
-                let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
+                let _ = self.broadcast(BroadcastCmd::Off).await;
                 let mut s = Steps::default();
                 self.path.safe(now_ms() as u32, &mut s);
                 self.run(&s).await;
@@ -194,7 +194,8 @@ impl Radio {
                     (0..SLOTS as u8).filter(|s| changed & 1 << s != 0).for_each(|s| self.retune(s));
                 }
             }
-            RadioCmd::PauseWatch(secs) => self.watcher.pause(now, secs),
+            // WATCH-16.3: the slot that transmitted (PTT B keys B) keeps listening with the active one
+            RadioCmd::PauseWatch(secs) => self.watcher.pause(now, secs, 1 << (self.live.tx.slot as usize % SLOTS)),
             RadioCmd::Scan { slot, on } => self.scan(slot, on),
             RadioCmd::ScanRangeSet { slot, what, f } => self.scan_range_set(slot, what, f),
             RadioCmd::ScanSkip { slot } => {
@@ -240,11 +241,13 @@ impl Radio {
                     for n in 0..2u8 {
                         if let (Some(was), Some((s, _))) = (self.rx_set[n as usize], self.tuned[n as usize]) {
                             let voice_off = self.voice_rx_off(s);
-                            self.rx_set[n as usize] = Some(if bench_af {
+                            let now = if bench_af {
                                 radio_chip::RxSetup { voice_off, ..was }
                             } else {
                                 radio_chip::rx_voice_switch(&mut self.chip(n), &was, voice_off)
-                            });
+                            };
+                            self.rx_set[n as usize] = Some(now);
+                            self.rx_data_sync(n, &now); // SND-16: 0 7 5 9's noise gate, live too
                         }
                     }
                 }
@@ -256,11 +259,11 @@ impl Radio {
                 self.beep_level = tonegen::beep_level(v);
             }
             #[cfg(feature = "tx")]
-            RadioCmd::MicGain(g) => self.tx.mic = g.clamp(1, ferrite_core::vox::MIC_MAX),
+            RadioCmd::MicGain(g, s) => (self.tx.mic, self.tx.spk_mic) = (g.clamp(1, ferrite_core::vox::MIC_MAX), s.clamp(1, ferrite_core::vox::MIC_MAX)),
             #[cfg(feature = "tx")]
             RadioCmd::TxTimeout(s) => self.tx.timeout_s = s.clamp(30, 600),
             #[cfg(not(feature = "tx"))]
-            RadioCmd::MicGain(_) | RadioCmd::TxTimeout(_) => {}
+            RadioCmd::MicGain(..) | RadioCmd::TxTimeout(_) => {}
             #[cfg(feature = "tx")]
             RadioCmd::Vox { level, tail } => {
                 self.tx.vox = (level.min(9), tail.max(1));
@@ -298,6 +301,7 @@ impl Radio {
             RadioCmd::Same(on) => self.same_on = on,
             RadioCmd::Pager(baud) => self.pager.baud = baud, // DEC-23
             RadioCmd::DtmfRx(on) => self.dtmf_on = on,
+            RadioCmd::PermitVol(v) => self.permit_vol = v.clamp(ferrite_core::permit::VOL_MIN, ferrite_core::permit::VOL_MAX),
             RadioCmd::PermitStep { i, hz, ms } => {
                 if let Some(s) = self.permit.get_mut(i as usize) {
                     *s = (hz, ms);

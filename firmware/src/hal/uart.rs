@@ -53,7 +53,7 @@ static RATE: [AtomicU32; UART_COUNT] = [const { AtomicU32::new(0) }; UART_COUNT]
 pub fn init(id: usize, baud: u32) {
     let u = &HW[id];
     irq::disable(u.irq);
-    modify(u.en_reg, 0, u.en_bit);
+    super::modify_shared(u.en_reg, 0, u.en_bit);
     // SAFE-8.5 (#559): a port that is on finishes its byte first: the reference manual (USART chapter) says not
     // to disable it before TDC, or the transfer goes wrong (and TDC could stay 0). Bounded; the restart goes ahead
     // whatever.
@@ -69,6 +69,18 @@ pub fn init(id: usize, baud: u32) {
     rd(u.base + USART_DT);
     wr(u.base + USART_CTRL1, USART_CTRL1_UEN | USART_CTRL1_TEN | USART_CTRL1_REN | USART_CTRL1_RDBFIEN);
     irq::enable(u.irq, PRIO);
+}
+
+/// SND-14: the TX pin a GPIO output held high, the UART still enabled (its receive works; what it shifts out
+/// reaches no pin). Stock holds PC10 so outside a programming session: a speaker mic takes its bias from it. Call
+/// after [`flush`]; [`init`] puts the pin back on the UART, so call again after it. Never low: that would cut the bias.
+pub fn tx_pin_quiet(id: usize) {
+    HW[id].tx.output(true, Mode::OutPp);
+}
+
+/// The TX pin back on the UART (idle high: no edge on the way).
+pub fn tx_pin_live(id: usize) {
+    HW[id].tx.output(true, Mode::AfPp);
 }
 
 /// Whether this port reaches `baud` within 2 % from its bus clock (the divisor is 16 at least).
@@ -189,7 +201,7 @@ pub fn deinit(id: usize) {
     u.rx.config(Mode::Analog);
     RX[id].clear();
     LOST[id].store(false, Relaxed);
-    modify(u.en_reg, u.en_bit, 0);
+    super::modify_shared(u.en_reg, u.en_bit, 0);
 }
 
 pub fn write(id: usize, data: &[u8]) {

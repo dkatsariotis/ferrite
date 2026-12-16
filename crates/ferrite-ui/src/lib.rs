@@ -20,6 +20,7 @@ macro_rules! clip_site {
     };
 }
 
+pub mod aprs_sym;
 pub mod assets;
 pub mod boot;
 pub mod bootanim;

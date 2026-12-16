@@ -94,8 +94,10 @@ pub(crate) fn total_text(app: &App) -> Buf<40> {
 }
 
 /// TONE-21.4: the sequence on the speaker now, as edited, even while talk permit is off: the steps sent as they are,
-/// the preview, then the Radio task's own copy put back (none while it is off).
-fn preview(app: &mut App) {
+/// the preview, then the Radio task's own copy put back (none while it is off). At 0 7 5 8's volume (TONE-21.5),
+/// sent first: 0 7 5 8's knob previews through here too.
+pub(crate) fn preview(app: &mut App) {
+    app.out.push(RadioCmd::PermitVol(app.set.permit_steps()));
     for i in 0..SLOTS {
         let (hz, ms) = (app.set.permit_hz[i], app.set.permit_ms[i]);
         app.out.push(RadioCmd::PermitStep { i: i as u8, hz, ms });

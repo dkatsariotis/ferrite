@@ -10,3 +10,5 @@ Everyone below agreed to the contributor agreement in [CLA.md](CLA.md), which co
 | Chandler Fields | [whoschandler](https://github.com/whoschandler) | Dec 6, 2026 | 1 | [ferrite#34](https://github.com/FerriteFW/ferrite/issues/34#issuecomment-7470251352) |
 | BD7PCO | [AxisRay](https://github.com/AxisRay) | Dec 7, 2026 | 1 | [ferrite#34](https://github.com/FerriteFW/ferrite/issues/34#issuecomment-7508042743) |
 | W4UO | [scd-inc](https://github.com/scd-inc) | Dec 10, 2026 | 1 | [ferrite#534](https://github.com/FerriteFW/ferrite/issues/534) |
+| Z2Gaming | [Z2Gaming](https://github.com/Z2Gaming) | Dec 14, 2026 | 1 | [ferrite#34](https://github.com/FerriteFW/ferrite/issues/34#issuecomment-7684544136) |
+| Walter A Boring IV | [hemna](https://github.com/hemna) | Dec 15, 2026 | 1 | [ferrite#34](https://github.com/FerriteFW/ferrite/issues/34#issuecomment-7751882739) |

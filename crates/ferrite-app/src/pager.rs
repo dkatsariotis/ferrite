@@ -227,6 +227,21 @@ mod tests {
         assert!(!t.app.pager_wanted(&live));
     }
 
+    /// DEC-20, HOME-15 (ferrite#573): quick-muting slot C in Pager mode silences only its audio: the pager decoder
+    /// is still wanted and a page is still logged. (On black with the bladeRF, Dec 13, 2026: muted, 24 of 24 pages
+    /// decoded at the squelch's edge, as unmuted.)
+    #[test]
+    fn dec_20_muting_the_pager_slot_keeps_decoding() {
+        let mut t = Harness { app: App::new(crate::tests::set(), crate::tests::alert()) };
+        t.app.set_pager(true);
+        let live = LiveAll::default();
+        assert!(t.app.pager_wanted(&live));
+        t.app.mute |= 1 << crate::aprs::APRS_SLOT; // \* on home (HOME-15)
+        assert!(t.app.pager_wanted(&live), "still decoding, muted");
+        let names = crate::sample::Sample::new();
+        assert!(t.app.pager_hit(&page(1_234_567, b"MUTED BUT LOGGED"), &live, &names).is_some());
+    }
+
     /// DEC-7.1, ferrite#433: a page shown plays the message sound (0 7 5 5, APRS-6.1) at its volume (0 7 5 6), with
     /// the pager slot quick-muted too (HOME-15 keeps only the received audio off); a page dropped (DEC-4.2) or
     /// repeated (DEC-4.3) plays nothing, nor does Off.

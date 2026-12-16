@@ -46,9 +46,12 @@ pub const DICT: Kind = Kind { magic: *b"FDIC", file: "words-en.bin", slot: crate
 
 /// The channel-name fonts' pixels (ferrite#463, UPD-31): the first 32 KB of layout 3's fonts region (0x280000).
 pub const NAMES: Kind = Kind { magic: *b"FNMF", file: "names.bin", slot: crate::layout::FONTS.start..crate::layout::FONTS.start + 0x8000 };
+/// APRS-3.3 (ferrite#593): the APRS symbols' icons (tools/aprs-symbols: our own set), the next 32 KB of the fonts
+/// region (0x288000): a header ("APSY", 16 B) and 188 icons of 16x16 4-bit grey, the primary table then the alternate.
+pub const SYMBOLS: Kind = Kind { magic: *b"FSYM", file: "aprs-symbols.bin", slot: crate::layout::FONTS.start + 0x8000..crate::layout::FONTS.start + 0x10000 };
 
 /// Every kind, in the order [`mount`]'s bits and the `.ffw`'s parts list them.
-pub const KINDS: [Kind; 4] = [TEXT, LOGO, DICT, NAMES];
+pub const KINDS: [Kind; 5] = [TEXT, LOGO, DICT, NAMES, SYMBOLS];
 
 /// A part's header for `body`, as the packer writes it (`build`: the firmware's build ID, at most 16 bytes).
 pub fn header(kind: &Kind, build: &str, body: &[u8]) -> [u8; HEADER] {

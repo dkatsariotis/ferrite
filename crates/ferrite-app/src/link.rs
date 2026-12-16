@@ -439,7 +439,7 @@ impl Session {
                 (st_, st_ == Status::Ok && next > first && next < end.min(n))
             }
             msg::HEARD => {
-                let (st_, next) = sub::heard_at(st, &s.p[..3], &mut o); // the index, then LINK-70's age
+                let (st_, next) = sub::heard_at(st, &s.p[..4], &mut o); // the index, LINK-70's age, LINK-44.1's options
                 if let Some(i) = next {
                     s.p[0] = i as u8;
                 }
@@ -590,6 +590,7 @@ impl Session {
             // (LINK-30, as every request)
             msg::PHONE_POS => phone_pos(st, p, &mut o), // LINK-72
             msg::FIXED_POS => fixed_pos(app, p, &mut o), // LINK-76
+            msg::ACARS => acars(app, st, live, p, &mut o), // LINK-77
             msg::BEACON if !p.is_empty() => Status::BadArg,
             msg::BEACON => match crate::screens::opts::send_beacon(app, st) {
                 Ok(()) => Status::Ok,
@@ -1258,6 +1259,43 @@ fn fixed_pos(app: &mut App, p: &[u8], o: &mut Out) -> Status {
         }
         _ => return Status::BadArg,
     }
+    Status::Ok
+}
+
+/// LINK-77: ACARS's header now ([`ferrite_core::link::acars::head`]): listening, the frequency, the count, the
+/// list's version. A build without ACARS's list says none held.
+#[inline(never)]
+pub(super) fn acars_head<S: ChannelStore>(app: &App, st: &S, live: &LiveAll, out: &mut [u8]) -> usize {
+    let a = st.data().acars();
+    let (count, version) = a.map_or((0, 0), |a| (a.len().min(255) as u8, a.version()));
+    ferrite_core::link::acars::head(app.acars_decoding(live), app.acars_freq(), count, version, out)
+}
+
+/// LINK-77 (decision 588): `ACARS`: the header, and with an index and an offset that message and its text from
+/// there, read where the list keeps it (up to 1760 characters: never copied onto the stack).
+#[inline(never)]
+fn acars<S: ChannelStore>(app: &App, st: &S, live: &LiveAll, p: &[u8], o: &mut Out) -> Status {
+    use ferrite_core::link::acars as la;
+    let want = match *p {
+        [] => None,
+        [i, x, y] => Some((i as u16, u16::from_le_bytes([x, y]) as usize)),
+        _ => return Status::BadArg,
+    };
+    let mut b = [0u8; MAX_PAYLOAD];
+    let n = acars_head(app, st, live, &mut b);
+    let Some((i, at)) = want else {
+        o.put(&b[..n]);
+        return Status::Ok;
+    };
+    let Some(a) = st.data().acars() else { return Status::NotFound };
+    let log = a.log();
+    let Some((m, text)) = log.get(i) else { return Status::NotFound };
+    if at > text.len() {
+        return Status::BadArg;
+    }
+    let ago = (app.now / 1000).wrapping_sub(m.at_s);
+    let k = la::msg(&m, ago, text, at, &mut b[n..]);
+    o.put(&b[..n + k]);
     Status::Ok
 }
 

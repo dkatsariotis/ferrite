@@ -82,10 +82,15 @@ impl App {
         }
     }
 
-    /// The Radio task's mute mask: the quick mutes (HOME-15), and with radio monitor off (0 2 6 3, BCR-4) every
+    /// The Radio task's mute mask: every slot while the power-on PIN is up (PIN-11), the quick mutes (HOME-15), and with radio monitor off (0 2 6 3, BCR-4) every
     /// slot but the broadcast one while it plays, so none of them takes the speaker from it (they still receive,
     /// light the LED and decode).
     pub(crate) fn radio_mute(&self) -> u8 {
+        // PIN-11 (ferrite#604): nothing reaches the speaker before the power-on PIN is right; the mask goes again
+        // with the next reconcile once it's unlocked.
+        if self.pin_locked() {
+            return (1u8 << SLOTS) - 1;
+        }
         let monitor_off = match self.radio.bcast {
             Some(b) if self.radio.fm_on && !self.set.fm_monitor => ((1u8 << SLOTS) - 1) & !(1 << b),
             _ => 0,

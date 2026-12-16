@@ -13,6 +13,7 @@
 //! - **Who gets it (TONE-21.3):** a voice key-up with a PTT held (the radio's PTT A or B, or a speaker mic's); never
 //!   VOX, a remote key-up, a data frame, the crossband repeater or satellite full duplex.
 //! - **Preview (TONE-21.4):** the same sequence on the speaker from the editor, not keyed.
+//! - **Volume (TONE-21.5):** Beep volume's DAC level moved by 0 7 5 8's steps ([`level`]).
 
 /// Steps in a sequence (0 7 5 7's rows).
 pub const SLOTS: usize = 6;
@@ -26,6 +27,17 @@ pub const HZ_MAX: u16 = 3000;
 /// The editor's steps.
 pub const HZ_STEP: u16 = 10;
 pub const MS_STEP: u16 = 10;
+
+/// TONE-21.5 (0 7 5 8): the volume's range, DAC levels from Beep volume's (each about 6 dB).
+pub const VOL_MIN: i8 = -5;
+pub const VOL_MAX: i8 = 5;
+
+/// TONE-21.5: the DAC level the sequence plays at: Beep volume's `beep_level` moved by `vol` steps, within the
+/// DAC's 1-11 (11 is full scale, so above Max nothing is louder).
+pub const fn level(beep_level: u8, vol: i8) -> u8 {
+    let l = beep_level as i16 + vol as i16;
+    (if l < 1 { 1 } else if l > 11 { 11 } else { l }) as u8
+}
 
 /// One step: (Hz, ms); 0 Hz a silence, 0 ms the end.
 pub type Step = (u16, u16);
@@ -83,5 +95,19 @@ mod tests {
     fn pitches_stay_in_the_voice_band() {
         let raw = [(50, 40), (4000, 40), (300, 40), (3000, 40), (0, 40), (0, 0)];
         assert_eq!(steps(&raw).map(|s| s.0).collect::<std::vec::Vec<_>>(), [0, 0, 300, 3000, 0]);
+    }
+
+    /// TONE-21.5 (ferrite#641): 0 7 5 8 moves Beep volume's DAC level by its steps, kept within the DAC's 1-11; 0 is
+    /// Beep volume's own level.
+    #[test]
+    fn tone_21_5_volume_from_beep_level() {
+        for b in crate::tonegen::BEEP_LEVELS {
+            assert_eq!(level(b, 0), b, "0: Beep volume's level");
+        }
+        assert_eq!(level(5, 5), 10);
+        assert_eq!(level(7, 2), 9);
+        assert_eq!(level(11, 3), 11, "full scale is the ceiling");
+        assert_eq!(level(5, VOL_MIN), 1, "never silent");
+        assert_eq!(level(9, -2), 7);
     }
 }

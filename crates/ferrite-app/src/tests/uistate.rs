@@ -532,7 +532,7 @@ fn readback_lines_pinned() {
 const PINNED: &str = r#"screen Home "Home" title=""
 state frame=0 ago=0 dark=0 locked=0 active=A keyed=- remote=0 mode=off fm=0 leave=0 theme=0
 audio made=1 dropped=2 waits=3 clips=4 peak=5 gain=6
-decode frames=1 missed=4 noise=7 fx25_failed=10 dropped=13 capture_ms=16 capture_max=19 captures=22 heard=25 late=28 wake_max_us=31 work_max_us=34 radio_max_us=37 input_max_us=40 long_runs=43 sq_lag_ms=46 tick_ms=49 first_data_ms=52
+decode frames=1 missed=4 noise=7 fx25_failed=10 dropped=13 capture_restarts=55 capture_ms=16 capture_max=19 captures=22 heard=25 late=28 wake_max_us=31 work_max_us=34 radio_max_us=37 input_max_us=40 long_runs=43 sq_lag_ms=46 tick_ms=49 first_data_ms=52
 restart after=fault pc=0x8001235 in_a_row=2
 bar lock=0 scan=0 watch=2 inbox=0 alert=0 gps=off bt_on=0 bt=1 battery=81 low=1 cutoff=0 dry=0 lpm=0 vox=0 spk=1 mcu=120 switches=9 held_us=33 why=5 clock=- utc=0 call=""
 card A active=1 head="VFO · VHF" state="idle" freq=146.52000 name="" mode="FM" tone="" shift="" power="No TX" s="+60" meter=20 rx=0 scan=0 kind=slot

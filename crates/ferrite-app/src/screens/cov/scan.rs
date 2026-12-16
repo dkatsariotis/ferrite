@@ -128,10 +128,11 @@ fn scan_target_fits() {
         assert!(text4_width(b.as_bytes(), &UI_12) <= room, "{s:?} wider than the row's {room} px");
         s
     };
-    let digits = |ds: &[u16]| ds.iter().fold(0u16, |m, d| m | 1 << d);
+    // ferrite#632: the keys pressed (1-9 zones 1-9, 0 zone 10), shown back as those keys in zone order
+    let digits = |ds: &[u8]| ds.iter().fold(0u16, |m, &d| m | 1 << crate::screens::scan::zone_of_digit(d));
     assert_eq!(text(0, "Simplex", false), "Zone Simplex");
     assert_eq!(text(digits(&[4]), "Simplex", false), "Zone Simplex +4");
-    assert_eq!(text(digits(&[9, 0, 5, 2]), "Simplex", false), "Zone Simplex +0259", "in order");
+    assert_eq!(text(digits(&[9, 0, 5, 2]), "Simplex", false), "Zone Simplex +2590", "in zone order, 0 (zone 10) last");
     assert_eq!(text(digits(&[0, 1, 2, 3, 4]), "Simplex", false), "Zone Simplex +5 zones");
     assert_eq!(text(0x3FF, "Simplex", false), "Zone Simplex +10 zones");
     assert_eq!(text(0, "No zone", true), "No zone");

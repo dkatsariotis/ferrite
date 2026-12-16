@@ -262,6 +262,8 @@ const OP_MASK: u8 = 4;
 /// A nested [`banded`] region (x, y, w, h, bg), its drawing up to the matching [`OP_END`].
 const OP_BAND: u8 = 5;
 const OP_END: u8 = 6;
+/// APRS-3.3: an APRS symbol's icon (x, y, alternate, code, colour, bg), read from its part again on replay.
+const OP_ICON: u8 = 7;
 const PTR: usize = core::mem::size_of::<usize>();
 
 impl Record for Rec<'_> {
@@ -327,6 +329,14 @@ impl dyn Record + '_ {
         self.put(&bg.to_le_bytes());
     }
 
+    pub(crate) fn icon(&mut self, x: i32, y: i32, alternate: bool, code: u8, c: u16, bg: u16) {
+        self.put(&[OP_ICON]);
+        self.put_i(&[x, y]);
+        self.put(&[alternate as u8, code]);
+        self.put(&c.to_le_bytes());
+        self.put(&bg.to_le_bytes());
+    }
+
     fn band(&mut self, x: i32, y: i32, w: i32, h: i32, bg: u16) {
         self.put(&[OP_BAND]);
         self.put_i(&[x, y, w, h]);
@@ -365,6 +375,8 @@ enum Op<'a> {
     Mask(i32, i32, &'static Mask4, u16, Option<(&'static Mask4, u16)>, u16),
     /// A nested region and its recording.
     Band(i32, i32, i32, i32, u16, &'a [u8]),
+    /// APRS-3.3: an APRS symbol's icon.
+    Icon(i32, i32, bool, u8, u16, u16),
 }
 
 /// Reads a recording back in order.
@@ -415,6 +427,10 @@ impl<'a> Rd<'a> {
                 let m2 = (p2 != 0).then(|| (unsafe { &*(p2 as *const Mask4) }, c2));
                 Op::Mask(x, y, m1, c1, m2, self.u16())
             }
+            OP_ICON => {
+                let (x, y, alt, code) = (self.i(), self.i(), self.u8() != 0, self.u8());
+                Op::Icon(x, y, alt, code, self.u16(), self.u16())
+            }
             OP_BAND => {
                 let (x, y, w, h, bg) = (self.i(), self.i(), self.i(), self.i(), self.u16());
                 let start = self.0;
@@ -444,6 +460,7 @@ fn replay(rec: &[u8], p: &mut dyn Panel, bands: bool, at: &mut RleCache) {
                 out(y0.max(top), y1.min(top + f.line_h as i32))
             }
             Op::Mask(_, y, m1, ..) => out(y, y + m1.h as i32),
+            Op::Icon(_, y, ..) => out(y, y + crate::aprs_sym::SIZE),
         };
         if skip {
             continue;
@@ -472,6 +489,7 @@ fn replay(rec: &[u8], p: &mut dyn Panel, bands: bool, at: &mut RleCache) {
                 }
             },
             Op::Mask(x, y, m1, c1, m2, bg) => p.mask4(x, y, m1, c1, m2, bg),
+            Op::Icon(x, y, alt, code, c, bg) => p.sym_icon(x, y, alt, code, c, bg),
             Op::Band(x, y, w, h, bg, inner) if bands => band_rec(p, x, y, w, h, bg, inner),
             Op::Band(x, y, w, h, bg, inner) => {
                 p.fill(x, y, w, h, bg);
@@ -741,6 +759,7 @@ fn cover(lcd: &mut dyn Panel, rec: &[u8], x: i32, y: i32, w: i32, h: i32, bg: u1
                     mark(tx, a, crate::gfx::text4_width(s, f), b - a);
                 }
                 Op::Mask(mx, my, m1, ..) => mark(mx, my, m1.w as i32, m1.h as i32),
+                Op::Icon(ix, iy, ..) => mark(ix, iy, crate::aprs_sym::SIZE, crate::aprs_sym::SIZE),
             }
         }
         for (k, b) in bits[..ch as usize].iter().enumerate() {

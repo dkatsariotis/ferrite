@@ -444,6 +444,9 @@ fn describe<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
         if let Some(l) = d.ln() {
             l.push(b"decode");
             kns(l, "frames missed noise fx25_failed dropped", &dc[..5]);
+            if dc[18] != 0 {
+                kn(l, "capture_restarts", dc[18]); // APRS-56.7: in every build
+            }
             // APRS-56.4: bench builds only (decision 363); a tx build leaves them 0 and they aren't printed
             if dc[5..].iter().any(|&n| n != 0) {
                 // PWR-26.9.1: squelch open to capture, last and longest; APRS-56.4: the path's later stages;
@@ -1361,7 +1364,7 @@ fn aprs_sq_line<S: ChannelStore>(app: &App, cx: &Cx<S>, d: &mut Desc) {
 fn card<S: ChannelStore>(app: &App, cx: &Cx<S>, s: u8, d: &mut Desc) {
     let Some(l) = d.ln() else { return };
     let lv = cx.live.slots[s as usize];
-    let cfg = *app.slot(s).cfg();
+    let cfg = app.card_cfg(s, *app.slot(s).cfg(), cx.live, cx.store); // SCAN-28: a channel scan's stop
     let _ = uwrite!(l, "card {}", letter(s) as char);
     kn(l, "active", (s == app.active) as u32);
     let mut head = Buf::<32>::new();

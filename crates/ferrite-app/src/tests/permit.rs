@@ -131,3 +131,54 @@ fn keys_dim_filters_round_trip() {
     bad.sanitize();
     assert_eq!((bad.ptt_b, bad.dim_off), (0, 0), "a damaged record: Slot B, Never");
 }
+
+/// TONE-21.5 (decision 584, ferrite#641): 0 7 5 8, the talk permit's volume, is +0 (Beep volume's level) by default
+/// and steps -5 to +5; a change sends the volume before a preview of the sequence (heard even while talk permit is
+/// off); start-up sends it with the sequence; it is kept across a save and load at the record's end, a record from
+/// before it reads +0, and a damaged byte reads +0.
+#[test]
+fn tone_21_5_permit_volume() {
+    use crate::settings::{Settings, PERMIT_VOL_ZERO};
+    let mut t = T::new();
+    assert_eq!(t.app.set.permit_steps(), 0);
+    let mut b = ferrite_ui::text::Buf::<24>::new();
+    crate::screens::groups::wired(&t.app, &Device::default(), &[7, 5, 8], &mut b);
+    assert_eq!(b.as_bytes(), b"+0");
+    t.cmds();
+    assert!(crate::screens::groups::change(&mut t.app, &[7, 5, 8], 3));
+    assert_eq!(t.app.set.permit_steps(), 3);
+    let v = t.cmds();
+    let vol = v.iter().position(|c| *c == RadioCmd::PermitVol(3)).expect("the volume told");
+    let at = v.iter().position(|c| *c == RadioCmd::PermitPreview).expect("a preview");
+    assert!(vol < at, "the volume before the preview");
+    assert_eq!(steps(&v[..at]).len(), 6, "the sequence as edited, even while off");
+    for _ in 0..4 {
+        crate::screens::groups::change(&mut t.app, &[7, 5, 8], 1);
+    }
+    assert_eq!(t.app.set.permit_steps(), ferrite_core::permit::VOL_MAX, "stops at +5");
+    for _ in 0..12 {
+        crate::screens::groups::change(&mut t.app, &[7, 5, 8], -1);
+    }
+    assert_eq!(t.app.set.permit_steps(), ferrite_core::permit::VOL_MIN, "stops at -5");
+    let mut b = ferrite_ui::text::Buf::<24>::new();
+    crate::screens::groups::wired(&t.app, &Device::default(), &[7, 5, 8], &mut b);
+    assert_eq!(b.as_bytes(), b"-5");
+    let mut a = App::new(crate::tests::set(), crate::tests::alert());
+    let mut start = Vec::new();
+    while let Some(c) = a.pop_cmd() {
+        start.push(c);
+    }
+    assert!(start.contains(&RadioCmd::PermitVol(0)), "sent at start-up");
+    let mut s = Settings { permit_vol: PERMIT_VOL_ZERO + 2, ..Settings::DEFAULT };
+    let mut v = V(Vec::new());
+    s.save(&mut v);
+    let mut back = Settings::DEFAULT;
+    back.load(&mut SliceSource(&v.0));
+    assert_eq!(back.permit_steps(), 2, "kept");
+    let mut old = Settings::DEFAULT;
+    old.load(&mut SliceSource(&v.0[..v.0.len() - crate::persist::BYTES_0915]));
+    assert_eq!(old.permit_steps(), 0, "an older record: +0");
+    s.permit_vol = 200;
+    s.sanitize();
+    assert_eq!(s.permit_steps(), 0, "a damaged record: +0");
+}

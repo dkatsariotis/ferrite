@@ -29,6 +29,7 @@ the radio's side is ferrite-core's link.rs and ferrite-app's link.rs).
     python3 tools/ferrite_link.py PORT msg-delete in|out CALL "TEXT"  # delete the newest such message (LINK-52)
     python3 tools/ferrite_link.py PORT msg-read [CALL]  # messages to us from CALL read (all with none; LINK-52.1)
     python3 tools/ferrite_link.py PORT fixed-pos [LAT LON | none]  # the fixed position, 0 6 9 (LINK-76)
+    python3 tools/ferrite_link.py PORT acars                     # ACARS's messages, newest first (LINK-77)
     python3 tools/ferrite_link.py PORT subscribe [heard,msgs,ui,log] [--seconds N] [--screen]   # print pushed events (log: LINK-57)
     python3 tools/ferrite_link.py PORT audio [SECONDS [FILE.wav]]   # receive audio over the cable to a WAV (LINK-13.4)
     python3 tools/ferrite_link.py PORT audio SECONDS FILE.wav --raw [12000|16000]   # bench builds: the decoders' samples, 12-bit PCM (LINK-13.9)
@@ -96,6 +97,7 @@ SUBSCRIBE, EVENT, HEARD, MSGS, MSG_SEND, MSG_STOP = 0x50, 0x51, 0x52, 0x53, 0x54
 MSG_DELETE = 0x59  # LINK-52
 MSG_READ = 0x5A  # LINK-52.1
 FIXED_POS = 0x38  # LINK-76
+ACARS = 0x39  # LINK-77
 AUDIO, AUDIO_DATA = 0x56, 0x57  # LINK-13.4: receive audio (the cable only)
 AUDIO_RAW = 0x58  # LINK-13.9: the bench's raw stream
 SETTINGS, CHANNEL, ZONE, PRESET, APRS = 1, 2, 3, 4, 5
@@ -1700,6 +1702,33 @@ def run(link, a):
             print(f"fixed position {a.args[0]},{a.args[1]}")
         else:
             sys.exit("fixed-pos LAT LON, or fixed-pos none")
+    elif a.cmd == "acars":
+        # acars: listening, the frequency, then each message with its whole text, read in steps (LINK-77)
+        def head(r):
+            flags, freq, n, ver = struct.unpack_from("<BIBI", r)
+            return flags & 1, freq * 10, n, ver
+        listening, hz, n, ver = head(link.ok(ACARS))
+        print(f"{'listening' if listening else 'not listening'} on {hz / 1e6:.3f} MHz, {n} messages (version {ver})")
+        for i in range(n):
+            text, fields = b"", None
+            while True:
+                r = link.ok(ACARS, struct.pack("<BH", i, len(text)))[10:]
+                ago, fl = struct.unpack_from("<IB", r)
+                label, freq = r[5:7], struct.unpack_from("<I", r, 13)[0]
+                reg, flight, msgno = (r[17:24], r[24:30], r[30:34])
+                total = struct.unpack_from("<H", r, 34)[0]
+                fields = fields or (ago, fl, label, freq, reg, flight, msgno)
+                text += r[36:]
+                if len(text) >= total or len(r) == 36:
+                    break
+            ago, fl, label, freq, reg, flight, msgno = fields
+            way = "up" if fl & 2 else "down"
+            marks = "".join(m for b, m in ((1, " CRC"), (4, " cut"), (8, " gaps"), (16, " data")) if fl & b)
+            name = lambda b: b.decode("ascii", "replace").strip(". \x00")
+            print(f"{i:2} {ago:5}s ago {freq * 10 / 1e6:.3f} {way:4} {label.decode('ascii', 'replace')} "
+                  f"{name(reg):8} {name(flight):7} {name(msgno):4}{marks}")
+            if text:
+                print("     " + text.decode("ascii", "replace").replace("\r\n", "\n     ").replace("\n", "\n     "))
     elif a.cmd == "subscribe":
         what = (a.args[0] if a.args else "heard,msgs,ui").split(",")
         return subscribe(link, what, a.seconds if a.seconds != 5.0 else 3600, a.screen)

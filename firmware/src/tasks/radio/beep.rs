@@ -139,7 +139,7 @@ impl Radio {
             }
             !released()
         }
-        let level = self.beep_level;
+        let level = permit::level(self.beep_level, self.permit_vol); // TONE-21.5
         speaker(true);
         let mut held = true;
         for (hz, ms) in permit::steps(&raw) {

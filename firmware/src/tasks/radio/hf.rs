@@ -18,6 +18,10 @@ const MODE_CW: u8 = 5;
 
 /// A read of the SPI parts' range (`store::part_read`), tried again while the store writer has the chip, for up
 /// to half a second.
+/// HF-19 (ferrite#548): the patch download streams this long before the UI and the link get a 3 ms turn (about a
+/// third of the time for the screen and the cable).
+const PATCH_BUSY_MS: u64 = 6;
+
 async fn part_read_wait(addr: u32, buf: &mut [u8]) -> Result<(), si4732::Error> {
     for _ in 0..500 {
         if crate::store::part_read(addr, buf) {
@@ -39,7 +43,7 @@ impl Radio {
             let last_si = self.hf.take().is_some_and(|h| h.si);
             let down = radio_chip::hf_off_powers_down(last_si, self.si_up());
             if down {
-                let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
+                let _ = self.broadcast(BroadcastCmd::Off).await;
             }
             self.tuned = [None; 2];
             self.live.mode = ModeLive::Off;
@@ -82,12 +86,12 @@ impl Radio {
         } else if si {
             self.ssb_at = None;
             let khz = (freq / 100) as u16;
-            let ok = broadcast(&mut self.si, BroadcastCmd::Am(khz), self.si_opts).await.is_ok();
+            let ok = self.broadcast(BroadcastCmd::Am(khz)).await.is_ok();
             log(if ok { b"hf si am ok, khz " } else { b"hf si FAILED, khz " }, khz as u32);
             speaker(ok && !self.muted);
         } else {
             if was.is_some_and(|h| h.si) {
-                let _ = broadcast(&mut self.si, BroadcastCmd::Off, self.si_opts).await;
+                let _ = self.broadcast(BroadcastCmd::Off).await;
             }
             self.tune_chip(1, Some((HF_SLOT, freq))).await;
             self.chip(1).af_out(AfOut::Normal);
@@ -137,7 +141,7 @@ impl Radio {
             self.si.patch_done(); // HF-19: only a whole patch; any power-up (AM, FM, SSB) or power-down clears it
             let settled = up + 550;
             if now_ms() < settled {
-                Timer::after_millis(settled - now_ms()).await;
+                self.sound_wait((settled - now_ms()) * 1_000).await; // DEC-7.2 (ferrite#583): decoders keep reading
             }
             self.si.volume(SI_VOLUME, d)?;
             si_apply(&mut self.si, self.si_opts)?;
@@ -173,6 +177,7 @@ impl Radio {
         // 400 kHz and gentle on SDA's internal pull-up; back to the usual after, whatever happened.
         let slow = core::mem::replace(&mut self.si.bus_mut().0.half_us, PATCH_HALF_US);
         let r = async {
+            let mut busy_from = now_ms();
             for off in (0..p.len).step_by(buf.len()) {
                 let n = (p.len - off).min(buf.len() as u32) as usize;
                 part_read_wait(at + off, &mut buf[..n]).await?;
@@ -182,15 +187,18 @@ impl Radio {
                 for r in buf[..n].as_chunks::<8>().0 {
                     self.si.patch_record(r, &mut BusyDelay)?;
                 }
-                // This task runs above the UI and the link: a turn for them every 32 records (a few ms), or the
-                // screen freezes for the whole download (black, Nov 3, 2026)
-                if off % 256 == 0 {
-                    if off % 1024 == 0 {
-                        let loading = (off as u64 * 100 / p.len as u64) as u8;
-                        self.live.mode = ModeLive::Hf { freq, rssi: -127, snr: 0, si4732: true, loading };
-                        live.send(self.live);
-                    }
-                    Timer::after_millis(1).await;
+                if off % 1024 == 0 {
+                    let loading = (off as u64 * 100 / p.len as u64) as u8;
+                    self.live.mode = ModeLive::Hf { freq, rssi: -127, snr: 0, si4732: true, loading };
+                    live.send(self.live);
+                }
+                // This task runs above the UI and the link: after PATCH_BUSY_MS of streaming they get 3 ms,
+                // or the screen crawls through the whole download. A 1 ms turn every 32 records (black, Nov 3, 2026)
+                // still left them a few percent: the screen under the load drew slowly, then snapped to the end, and
+                // a readback waited for the load (ferrite#548).
+                if now_ms().wrapping_sub(busy_from) >= PATCH_BUSY_MS {
+                    Timer::after_millis(3).await; // the UI and the link's turn: a third of the time with PATCH_BUSY_MS
+                    busy_from = now_ms();
                 }
             }
             Ok(())
@@ -252,7 +260,7 @@ impl Radio {
     /// FM broadcast's seek (BCR-18), the same way: started here, polled by the tick.
     pub(super) async fn bcast_seek(&mut self, up: bool) {
         self.seek_cancel();
-        if self.hf.is_some() || broadcast(&mut self.si, BroadcastCmd::Seek { up }, self.si_opts).await.is_err() {
+        if self.hf.is_some() || self.broadcast(BroadcastCmd::Seek { up }).await.is_err() {
             return log(b"si FAILED, cmd ", 3);
         }
         let now = now_ms() as u32;

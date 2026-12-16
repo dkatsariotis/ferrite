@@ -253,9 +253,12 @@ pub struct Row2<'a> {
     pub selected: bool,
     /// [`ROW2C_H`] tall, the title in the 12 px bold font (`big` is ignored): Traffic's ten to a page.
     pub compact: bool,
+    /// APRS-3.3: an APRS symbol's icon in the tag column, in place of `tag` when the icon set has it
+    /// ([`crate::data::Sym::icon_key`]; 0 none).
+    pub icon: u32,
 }
 
-crate::screens::shared::mix_fields!(Row2<'_> { tag, title, big, right, arrow, sub, sub_right, sub_c, tag_w, dot, selected, compact });
+crate::screens::shared::mix_fields!(Row2<'_> { tag, title, big, right, arrow, sub, sub_right, sub_c, tag_w, dot, selected, compact, icon });
 
 /// Where a two-line row's parts go, from its top: the tag's box (top, height) and the label's baseline and painted
 /// rows, the arrow's centre, the first line's baseline and painted rows, the second line's baseline and first
@@ -284,6 +287,23 @@ impl Row2<'_> {
 /// The tag column: wide enough for "iGate", "Pager" and "Selcall".
 pub(crate) const TAG_W: i32 = 46;
 
+/// APRS-3.3: an APRS symbol's icon (`key`: [`crate::data::Sym::icon_key`]) centred in the tag column from `x`, its
+/// top at `y`, the overlay character over its middle; false (nothing drawn) when the icon set has none.
+pub(crate) fn sym_icon(lcd: &mut impl Panel, x: i32, y: i32, key: u32, c: u16, bg: u16) -> bool {
+    let (alt, code, overlay) = (key >> 16 & 1 != 0, (key >> 8) as u8, key as u8);
+    if !ferrite_ui::aprs_sym::has(alt, code) {
+        return false;
+    }
+    let ix = x + (TAG_W - 8 - ferrite_ui::aprs_sym::SIZE) / 2;
+    lcd.sym_icon(ix, y, alt, code, c, bg);
+    if overlay != 0 {
+        let s = [overlay];
+        let w = text4_width(&s, &UI_12B);
+        lcd.text4(ix + (ferrite_ui::aprs_sym::SIZE - w) / 2, y + 12, &s, &UI_12B, c, bg);
+    }
+    true
+}
+
 /// A two-line row at y, off-screen in bands with its part of the scroll cue (DISP-25).
 pub(crate) fn row2(lcd: &mut impl Panel, y: i32, r: &Row2, cue: w::Cue) {
     ferrite_ui::canvas::banded(lcd, 0, y, 240, r.h(), BG, |b| {
@@ -301,7 +321,10 @@ fn row2_now(lcd: &mut impl Panel, y: i32, r: &Row2) {
     lcd.fill(0, y + h - 1, 240, 1, LINE);
     let (ty, th, tb, t0, t1) = g.tag;
     let mut x = 8; // the side margin (DISP-2)
-    if !r.tag.is_empty() {
+    if r.icon != 0 && sym_icon(lcd, x, y + ty, r.icon, sub, bg) {
+        // APRS-3.3: the icon centred in the tag column, so titles line up with the rows that show a tag
+        x += if r.tag_w > 0 { r.tag_w as i32 } else { TAG_W };
+    } else if !r.tag.is_empty() {
         // 15 px tall so the 9 px capitals centre (DISP-19), the ink centred across
         let tw = text4_width(r.tag, &UI_12) + 8;
         let tx = x + text4_ink(r.tag, &UI_12).map_or(4, |(l, rr)| (tw - (rr - l) + 1) / 2 - l);

@@ -5,6 +5,7 @@
 mod common;
 
 use common::Radio;
+use ferrite_app::chan::ChannelStore;
 use ferrite_core::freq::mhz;
 use ferrite_core::keys::Key;
 use ferrite_core::msg::RadioCmd;
@@ -126,6 +127,36 @@ fn zone_scan_screen_and_order() {
     assert!(seen.len() >= 3, "the scan moved: {seen:?}");
     let drops = seen.windows(2).filter(|w| w[1] < w[0]).count();
     assert!(drops <= seen.len() / 3, "number order, wrapping at the end: {seen:?}");
+}
+
+/// SCAN-20.4 (decision 585, ferrite#585): a channel scan stops on a carrier only where the channel's receive tone is
+/// heard: with every Repeaters channel but Far east (17) set to a receive tone the carriers don't carry, the scan
+/// passes the toned ones and stops on Far east; with the carriers carrying the tones, it stops on the first it meets.
+#[test]
+fn a_zone_scan_stops_only_on_its_tone() {
+    let hit = |air: Option<u16>| {
+        let mut r = Radio::new();
+        for ch in [9, 11, 14, 16] {
+            r.sim.term_feed(format!("\r:ch {} rxtone 100.0\r", ch + 1).as_bytes()); // the terminal counts from 1
+            r.wait(100);
+        }
+        r.sim.term_feed(&[0x03]);
+        r.wait(100);
+        assert_eq!(r.sim.store().get(9).map(|c| c.cfg.rx_tone), Some(1000), "the terminal set the receive tone");
+        let fake = r.sim.radio_mut();
+        (fake.air_tone, fake.carrier_on) = (air, 0b010); // a carrier on slot B, everywhere it tunes
+        r.press(Key::Slot);
+        r.run("press SIDE2; wait 500ms; expect screen \"Scan\"");
+        let t0 = r.t;
+        while r.t - t0 < 10_000 && !r.sim.radio().live.slots[1].held {
+            r.wait(50);
+        }
+        let s = &r.sim.radio().live.slots[1];
+        assert!(s.held, "stopped on a hit");
+        s.hit_chan
+    };
+    assert_eq!(hit(Some(0)), 5, "no tone on the air: only Far east (the 5th stop, untoned) stops the scan");
+    assert_ne!(hit(None), 5, "the tones on the air: a toned channel stops it");
 }
 
 /// The scope shows the band, the centre, MHz labels under the graph and the marker readout; OK goes to the

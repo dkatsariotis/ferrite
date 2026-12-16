@@ -127,17 +127,20 @@ fn band_name(b: usize) -> &'static str {
     ferrite_core::strtab::nth(BAND_NAMES, b).unwrap_or("")
 }
 
-/// Steps in 10 Hz: AM 1, 5, 9, 10 kHz; USB/LSB/CW 10, 50, 100 Hz, 1 kHz; chip 1 FM the home steps.
-const STEPS_AM: [u16; 4] = [100, 500, 900, 1_000];
-/// HF-12.2 (ferrite#437): 10 Hz, 100 Hz, 500 Hz, 1 kHz; the 25 Hz fine tune (BFO) does finer.
-const STEPS_SSB: [u16; 4] = [1, 10, 50, 100];
+/// Steps per receiver: the same count for each, so a mode change never lands past a list's end.
+const N_STEPS: usize = 6;
+/// Steps in 10 Hz: AM 1, 5, 9, 10, 50, 100 kHz; USB/LSB/CW 10, 100, 500 Hz, 1, 10, 100 kHz; chip 1 FM the home
+/// steps, then 50 and 100 kHz. HF-12.4 (ferrite#584): 10 and 100 kHz for moving across a band quickly.
+const STEPS_AM: [u16; N_STEPS] = [100, 500, 900, 1_000, 5_000, 10_000];
+/// HF-12.2 (ferrite#437): 10 Hz, 100 Hz, 500 Hz, 1 kHz; the 25 Hz fine tune (BFO) does finer. HF-12.4: 10, 100 kHz.
+const STEPS_SSB: [u16; N_STEPS] = [1, 10, 50, 100, 1_000, 10_000];
 /// The SSB steps' 100 Hz: the first step in USB, LSB and CW (HF-32.1, HF-34).
 const SSB_100HZ: u8 = 1;
-const STEPS_FM: [u16; 4] = [500, 1_000, 1_250, 2_500];
-/// The steps' names, four per receiver (AM, SSB, chip 1 FM), each NUL-ended (one string, as [`BAND_NAMES`]).
-const STEP_NAMES: &str = "1 kHz\x005 kHz\x009 kHz\x0010 kHz\0\
-    10 Hz\x00100 Hz\x00500 Hz\x001 kHz\0\
-    5 kHz\x0010 kHz\x0012.5 kHz\x0025 kHz\0";
+const STEPS_FM: [u16; N_STEPS] = [500, 1_000, 1_250, 2_500, 5_000, 10_000];
+/// The steps' names, [`N_STEPS`] per receiver (AM, SSB, chip 1 FM), each NUL-ended (one string, as [`BAND_NAMES`]).
+const STEP_NAMES: &str = "1 kHz\x005 kHz\x009 kHz\x0010 kHz\x0050 kHz\x00100 kHz\0\
+    10 Hz\x00100 Hz\x00500 Hz\x001 kHz\x0010 kHz\x00100 kHz\0\
+    5 kHz\x0010 kHz\x0012.5 kHz\x0025 kHz\x0050 kHz\x00100 kHz\0";
 /// Bandwidths: the SI4732's AM filters (in AM_CHANNEL_FILTER's order), its SSB filters, chip 1 wide or narrow; four
 /// names each from items 0 and 4, two from 8, NUL-ended.
 const BW_NAMES: &str = "6 kHz\x004 kHz\x003 kHz\x002 kHz\0\
@@ -335,8 +338,8 @@ pub struct HfMem {
     pub bfo: i16,
     /// Last 10 frequencies used, newest first: frequency | mode << 28 (0 = empty).
     pub recent: [u32; RECENT],
-    /// HF-27: each band's own VFO, as it was left: frequency (23 bits, 10 Hz) | mode << 23 | step << 26 |
-    /// bandwidth << 28; 0 = never visited (the band's start). Its fine tune in 25 Hz units beside it.
+    /// HF-27: each band's own VFO, as it was left: frequency (23 bits, 10 Hz) | mode << 23 | step's low bits << 26 |
+    /// bandwidth << 28 | step's high bit << 30 (HF-12.4: six steps; saved ones from before have it 0); 0 = never visited (the band's start). Its fine tune in 25 Hz units beside it.
     pub bands: [u32; BANDS.len()],
     pub band_bfo: [i8; BANDS.len()],
 }
@@ -358,7 +361,7 @@ impl HfMem {
     /// HF-27: keeps this VFO as its band's (when it is in one).
     fn keep_band(&mut self) {
         if let Some(b) = self.band() {
-            self.bands[b] = self.freq | (self.mode as u32 & 7) << 23 | (self.step as u32 & 3) << 26 | (self.bw as u32 & 3) << 28;
+            self.bands[b] = self.freq | (self.mode as u32 & 7) << 23 | (self.step as u32 & 3) << 26 | (self.bw as u32 & 3) << 28 | (self.step as u32 >> 2 & 1) << 30;
             self.band_bfo[b] = (self.bfo / BFO_STEP) as i8;
         }
     }
@@ -366,7 +369,7 @@ impl HfMem {
     /// HF-27: the band's VFO as it was left, or None the first time.
     fn band_vfo(&self, b: usize) -> Option<(Freq10, u8, u8, u8, i16)> {
         let v = self.bands[b];
-        (v != 0).then(|| (v & 0x7F_FFFF, (v >> 23 & 7) as u8, (v >> 26 & 3) as u8, (v >> 28 & 3) as u8, self.band_bfo[b] as i16 * BFO_STEP))
+        (v != 0).then(|| (v & 0x7F_FFFF, (v >> 23 & 7) as u8, (v >> 26 & 3 | (v >> 30 & 1) << 2) as u8, (v >> 28 & 3) as u8, self.band_bfo[b] as i16 * BFO_STEP))
     }
 
     fn ssb(&self) -> bool {
@@ -395,7 +398,7 @@ impl HfMem {
     }
 
     fn step(&self) -> u32 {
-        [STEPS_AM, STEPS_SSB, STEPS_FM][self.rx()][self.step as usize % 4] as u32
+        [STEPS_AM, STEPS_SSB, STEPS_FM][self.rx()][self.step as usize % N_STEPS] as u32
     }
 
     /// HF-35: the SI4732's AM_CHANNEL_FILTER for the bandwidth ([`BW_NAMES`]' first four are in its order: 6, 4, 3, 2 kHz).
@@ -410,7 +413,7 @@ impl HfMem {
     }
 
     fn step_text(&self) -> &'static str {
-        ferrite_core::strtab::nth(STEP_NAMES, self.rx() * 4 + self.step as usize % 4).unwrap_or("")
+        ferrite_core::strtab::nth(STEP_NAMES, self.rx() * N_STEPS + self.step as usize % N_STEPS).unwrap_or("")
     }
 
     /// HF-32: ◀▶ walks the amateur list in USB, LSB, CW and FM, and in AM inside an amateur band or CB;
@@ -717,7 +720,7 @@ impl Hf {
         let h = &mut app.set.hf;
         let cyc = |v: u8, n: i32| (v as i32 + d).rem_euclid(n) as u8;
         match self.row {
-            0 => h.step = cyc(h.step, 4),
+            0 => h.step = cyc(h.step, N_STEPS as i32),
             1 => h.bw = cyc(h.bw, if h.rx() == 2 { 2 } else { 4 }),
             2 => h.agc = cyc(h.agc, crate::settings::AGC_MAX as i32 + 1),
             _ => {}
@@ -940,7 +943,7 @@ impl View for Hf {
             // HF-12: ◀ a bigger step, ▶ a smaller, stopping at either end; the tuned digit is underlined
             (Key::Left | Key::Right, Short | Repeat) => {
                 let s = app.set.hf.step as i32 + if e.key == Key::Left { 1 } else { -1 };
-                app.set.hf.step = s.clamp(0, 3) as u8;
+                app.set.hf.step = s.clamp(0, N_STEPS as i32 - 1) as u8;
             }
             // HF-12, HF-32: SIDE1 the next band in the mode's list, held the one before
             (Key::Side(1), Short | Long) => {
@@ -1318,6 +1321,25 @@ mod band_list_tests {
         assert_eq!(walk(at(1_300_000, USB), true, 1), ["20 m"]);
     }
 
+    /// HF-12.4 (ferrite#584): the two biggest steps are 50 or 10 kHz and 100 kHz in every mode, named so, and a
+    /// band's VFO keeps a step past the old four (its high bit at 30), with the bandwidth beside it intact.
+    #[test]
+    fn big_steps_and_the_band_keeps_them() {
+        for (mode, big) in [(AM, [5_000, 10_000]), (USB, [1_000, 10_000])] {
+            for (i, want) in big.iter().enumerate() {
+                let h = HfMem { freq: 710_000, mode, step: 4 + i as u8, ..HfMem::DEFAULT };
+                assert_eq!(h.step(), *want as u32, "mode {mode} step {}", 4 + i);
+            }
+        }
+        let h = HfMem { freq: 710_000, mode: USB, step: 5, ..HfMem::DEFAULT };
+        assert_eq!(h.step_text(), "100 kHz");
+        let mut h = HfMem { freq: 710_000, mode: USB, step: 5, bw: 2, ..HfMem::DEFAULT };
+        let b = h.band().expect("40 m");
+        h.keep_band();
+        let (f, m, step, bw, _) = h.band_vfo(b).unwrap();
+        assert_eq!((f, m, step, bw), (710_000, USB, 5, 2));
+    }
+
     /// HF-34: a band's first step: shortwave broadcast 5 kHz, MW 10 kHz in the Americas and 9 kHz elsewhere.
     #[test]
     fn first_step_by_band() {
@@ -1331,11 +1353,11 @@ mod band_list_tests {
         assert_eq!(khz(b("LW"), 2), 9);
         assert_eq!(STEPS_SSB[first_step(b("40 m"), 0) as usize], 10);
         // HF-12.2 (ferrite#437): the SSB steps, 500 Hz among them
-        assert_eq!(STEPS_SSB.map(|s| s * 10), [10, 100, 500, 1_000]);
-        assert_eq!(ferrite_core::strtab::nth(STEP_NAMES, 4 + 2), Some("500 Hz"));
+        assert_eq!(STEPS_SSB.map(|s| s as u32 * 10), [10, 100, 500, 1_000, 10_000, 100_000]);
+        assert_eq!(ferrite_core::strtab::nth(STEP_NAMES, N_STEPS + 2), Some("500 Hz"));
         // The packed name lists: every item in place (HF-14, HF-15).
         let n = |l: &'static str| ferrite_core::strtab::items(l).count();
-        assert_eq!((n(STEP_NAMES), n(BW_NAMES), n(KEY_GRID)), (12, 10, 16));
+        assert_eq!((n(STEP_NAMES), n(BW_NAMES), n(KEY_GRID)), (3 * N_STEPS, 10, 16));
         assert_eq!(ferrite_core::strtab::nth(BW_NAMES, 9), Some("Narrow"));
         assert_eq!(ferrite_core::strtab::nth(KEY_GRID, 15), Some("Save"));
         assert_eq!(STEPS_AM[HfMem::DEFAULT.step as usize], 500);

@@ -1850,9 +1850,18 @@ fn xb(app: &mut App, t: &mut Toks) -> Result<Done, No> {
     let by = xb::BY_CMD | app.cmd_by;
     let sides = |app: &App| {
         let c = app.set.xb;
+        let slots = [c.side1, c.side2];
+        let name = |slot: u8| ["A", "B", "C"][slot as usize % crate::SLOTS];
+        if let Some(downlink) = c.rx_only_side() {
+            let input = slots[(downlink ^ 1) as usize];
+            let output = slots[downlink as usize];
+            let rx = app.tuned_cfg(input).rx_of(app.tuned_freq(input));
+            let tx = crate::screens::transmit::tx_freq(app, output);
+            return msg!("{} RX {} -> {} TX {}", name(input), Bytes(mhz5(rx).as_bytes()), name(output), Bytes(mhz5(tx).as_bytes()));
+        }
         let mut m = Msg::new();
-        for (i, s) in [c.side1, c.side2].into_iter().enumerate() {
-            put!(m, "{}{} {}", if i == 0 { "" } else { " <-> " }, ["A", "B", "C"][s as usize % 3], Bytes(mhz5(app.slot(s).freq()).as_bytes()));
+        for (i, s) in slots.into_iter().enumerate() {
+            put!(m, "{}{} {}", if i == 0 { "" } else { " <-> " }, name(s), Bytes(mhz5(app.slot(s).freq()).as_bytes()));
         }
         m
     };

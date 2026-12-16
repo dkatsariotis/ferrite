@@ -195,7 +195,7 @@ knob +1    -> =
 knob -1    -> =
 
 ## 14 P1 Talk permit
-MENU       -> = | PermitStep { i: 0, hz: 1200, ms: 60 }; PermitStep { i: 1, hz: 0, ms: 20 }; PermitStep { i: 2, hz: 1800, ms: 80 }; PermitStep { i: 3, hz: 0, ms: 0 }; PermitStep { i: 4, hz: 0, ms: 0 }; PermitStep { i: 5, hz: 0, ms: 0 }; PermitPreview; PermitStep { i: 0, hz: 0, ms: 0 }; PermitStep { i: 1, hz: 0, ms: 0 }; PermitStep { i: 2, hz: 0, ms: 0 }; PermitStep { i: 3, hz: 0, ms: 0 }; PermitStep { i: 4, hz: 0, ms: 0 }; PermitStep { i: 5, hz: 0, ms: 0 }
+MENU       -> = | PermitVol(0); PermitStep { i: 0, hz: 1200, ms: 60 }; PermitStep { i: 1, hz: 0, ms: 20 }; PermitStep { i: 2, hz: 1800, ms: 80 }; PermitStep { i: 3, hz: 0, ms: 0 }; PermitStep { i: 4, hz: 0, ms: 0 }; PermitStep { i: 5, hz: 0, ms: 0 }; PermitPreview; PermitVol(0); PermitStep { i: 0, hz: 0, ms: 0 }; PermitStep { i: 1, hz: 0, ms: 0 }; PermitStep { i: 2, hz: 0, ms: 0 }; PermitStep { i: 3, hz: 0, ms: 0 }; PermitStep { i: 4, hz: 0, ms: 0 }; PermitStep { i: 5, hz: 0, ms: 0 }
 BACK       -> Home | VoxScreen(true)
 UP         -> =
 DOWN       -> =
@@ -204,7 +204,7 @@ RIGHT      -> =
 ABC        -> =
 V/M        -> =
 STAR       -> =
-HASH       -> = | PermitStep { i: 0, hz: 1200, ms: 60 }; PermitStep { i: 1, hz: 0, ms: 20 }; PermitStep { i: 2, hz: 1800, ms: 80 }; PermitStep { i: 3, hz: 0, ms: 0 }; PermitStep { i: 4, hz: 0, ms: 0 }; PermitStep { i: 5, hz: 0, ms: 0 }
+HASH       -> = | PermitVol(0); PermitStep { i: 0, hz: 1200, ms: 60 }; PermitStep { i: 1, hz: 0, ms: 20 }; PermitStep { i: 2, hz: 1800, ms: 80 }; PermitStep { i: 3, hz: 0, ms: 0 }; PermitStep { i: 4, hz: 0, ms: 0 }; PermitStep { i: 5, hz: 0, ms: 0 }
 0          -> =
 1          -> =
 2          -> =
@@ -240,8 +240,8 @@ hold 9     -> =
 hold SIDE1 -> = | Monitor { slot: 0, on: true }; Monitor { slot: 0, on: false }
 hold SIDE2 -> =
 PTT        -> Home | TxPlan { tx: 14592000, region: 1, extend: false, confirmed: false }; Transmit { slot: 0, on: true }; Transmit { slot: 0, on: false }; PauseWatch(30); VoxScreen(true)
-knob +1    -> = | PermitStep { i: 0, hz: 0, ms: 0 }; PermitStep { i: 1, hz: 0, ms: 0 }; PermitStep { i: 2, hz: 0, ms: 0 }; PermitStep { i: 3, hz: 0, ms: 0 }; PermitStep { i: 4, hz: 0, ms: 0 }; PermitStep { i: 5, hz: 0, ms: 0 }
-knob -1    -> = | PermitStep { i: 0, hz: 0, ms: 0 }; PermitStep { i: 1, hz: 0, ms: 0 }; PermitStep { i: 2, hz: 0, ms: 0 }; PermitStep { i: 3, hz: 0, ms: 0 }; PermitStep { i: 4, hz: 0, ms: 0 }; PermitStep { i: 5, hz: 0, ms: 0 }
+knob +1    -> = | PermitVol(0); PermitStep { i: 0, hz: 0, ms: 0 }; PermitStep { i: 1, hz: 0, ms: 0 }; PermitStep { i: 2, hz: 0, ms: 0 }; PermitStep { i: 3, hz: 0, ms: 0 }; PermitStep { i: 4, hz: 0, ms: 0 }; PermitStep { i: 5, hz: 0, ms: 0 }
+knob -1    -> = | PermitVol(0); PermitStep { i: 0, hz: 0, ms: 0 }; PermitStep { i: 1, hz: 0, ms: 0 }; PermitStep { i: 2, hz: 0, ms: 0 }; PermitStep { i: 3, hz: 0, ms: 0 }; PermitStep { i: 4, hz: 0, ms: 0 }; PermitStep { i: 5, hz: 0, ms: 0 }
 
 ## 15 A16 Compose message
 MENU       -> =

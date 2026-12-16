@@ -40,7 +40,7 @@ pub const COLORS: [(u8, u8, u8); 10] = [
     (0xFF, 0xFF, 0xFF), // Xenon: a xenon arc lamp's white
     (0xFF, 0x84, 0x00), // Sodium: a sodium-vapour lamp's orange
     (0xC8, 0xFF, 0x00), // Radium: an old radium dial's yellow-green
-    (0xFF, 0x68, 0xFF), // Ultraviolet: a blacklight's magenta, as deep as secondary text 4.5:1 on its panels allows (#FF00FF reaches 3.6)
+    (0xFF, 0x00, 0xFF), // Ultraviolet: a blacklight's magenta, full (ferrite#569: #FF68FF looked dim); its secondary text lifted to keep 4.5:1 (SUB_FLOOR)
 ];
 pub const TERMINAL_GREEN: u8 = 0;
 pub const AMBER_CRT: u8 = 1;
@@ -254,8 +254,8 @@ fn mono(c: u16) -> u8 {
 }
 
 /// The lowest level each colour of [`COLORS`] draws secondary text (SUB) and AMBER at: a dark colour (Ice,
-/// Plasma, Neon) needs them brighter to keep 4.5:1 on black (DISP-8); the others keep [`mono`]'s levels.
-const SUB_FLOOR: [u8; 7] = [0, 0, 0, 0xC0, 0xE0, 0xE0, 0];
+/// Plasma, Neon, Ultraviolet) needs them brighter to keep 4.5:1 on black (DISP-8); the others keep [`mono`]'s levels.
+const SUB_FLOOR: [u8; COLORS.len()] = [0, 0, 0, 0xC0, 0xE0, 0xE0, 0, 0, 0, 0xCC];
 
 /// The Colour theme in colour `i` of [`COLORS`]: that colour on black only, each token at its own level.
 pub fn mono_in(i: u8, c: u16) -> u16 {

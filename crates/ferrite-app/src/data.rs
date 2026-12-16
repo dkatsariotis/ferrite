@@ -110,9 +110,10 @@ impl Event {
     }
 }
 
-/// APRS symbols the heard list names (APRS-3).
+/// The kinds of APRS symbol the heard list names in text (APRS-3), where no icon is drawn, and the link's symbol byte
+/// (LINK-44).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Sym {
+pub enum SymKind {
     Car,
     Home,
     Digi,
@@ -123,14 +124,86 @@ pub enum Sym {
     Boat,
 }
 
-crate::screens::shared::mix_enum!(Sym);
+crate::screens::shared::mix_enum!(SymKind);
 
-impl Sym {
-    /// In discriminant order (`Sym::ALL[s as usize] == s`): the heard rows' byte (APRS-4).
-    pub const ALL: [Sym; 8] = [Sym::Car, Sym::Home, Sym::Digi, Sym::Wx, Sym::Ht, Sym::IGate, Sym::Truck, Sym::Boat];
+impl SymKind {
+    /// In discriminant order (`SymKind::ALL[s as usize] == s`).
+    pub const ALL: [SymKind; 8] = [SymKind::Car, SymKind::Home, SymKind::Digi, SymKind::Wx, SymKind::Ht, SymKind::IGate, SymKind::Truck, SymKind::Boat];
 
     pub fn name(self) -> &'static str {
         ["Car", "Home", "Digi", "WX", "HT", "iGate", "Truck", "Boat"][self as usize]
+    }
+}
+
+/// APRS-3.3 (ferrite#593): a station's APRS symbol as sent: its table (`/` primary, `\` alternate, or an overlay's
+/// character on the alternate table) and its code (`!` to `~`). Drawn as its icon where the symbol set has one, else
+/// named by its kind ([`SymKind`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Sym {
+    pub table: u8,
+    pub code: u8,
+}
+
+impl crate::screens::shared::MixIn for Sym {
+    #[inline(always)]
+    fn mix(&self, m: crate::screens::shared::Mix) -> crate::screens::shared::Mix {
+        m.n(self.table as u32 | (self.code as u32) << 8)
+    }
+}
+
+#[allow(non_upper_case_globals)]
+impl Sym {
+    // A symbol of each kind (the sample stations and the tests).
+    pub const Car: Sym = Sym { table: b'/', code: b'>' };
+    pub const Home: Sym = Sym { table: b'/', code: b'-' };
+    pub const Digi: Sym = Sym { table: b'/', code: b'#' };
+    pub const Wx: Sym = Sym { table: b'/', code: b'_' };
+    pub const Ht: Sym = Sym { table: b'/', code: b'[' };
+    pub const IGate: Sym = Sym { table: b'I', code: b'&' };
+    pub const Truck: Sym = Sym { table: b'/', code: b'k' };
+    pub const Boat: Sym = Sym { table: b'/', code: b's' };
+
+    /// The symbol from a position's table and code; anything outside APRS's characters is a person (HT), as before.
+    pub fn new(table: u8, code: u8) -> Sym {
+        let ok = (0x21..=0x7E).contains(&code) && (table == b'/' || table == b'\\' || table.is_ascii_digit() || table.is_ascii_uppercase());
+        if ok { Sym { table, code } } else { Sym::Ht }
+    }
+
+    /// The alternate table (with or without an overlay).
+    pub fn alternate(self) -> bool {
+        self.table != b'/'
+    }
+
+    /// The overlay character drawn over the alternate symbol, if any (APRS 1.2: a digit or a capital).
+    pub fn overlay(self) -> Option<u8> {
+        (self.table != b'/' && self.table != b'\\').then_some(self.table)
+    }
+
+    /// The heard list's kind for this symbol (APRS-3), as APRS 1.2's symbol tables name them (datasheets:
+    /// APRS_1.2c, chapter 21). An overlay's character takes the alternate symbol.
+    pub fn kind(self) -> SymKind {
+        let primary = self.table == b'/';
+        match (primary, self.code) {
+            (_, b'>') | (true, b'j') | (_, b'v') | (false, b'k') => SymKind::Car, // \k: SUV, ATV, 4x4
+            (_, b'-') => SymKind::Home,                                           // \-: house (HF)
+            (_, b'#') => SymKind::Digi,
+            (_, b'_') => SymKind::Wx,
+            (false, b'[') if self.table == b'\\' => SymKind::Wx, // wall cloud; with an overlay a person
+            (_, b'&') => SymKind::IGate,
+            (true, b'k') | (_, b'u') => SymKind::Truck,
+            (_, b's') | (true, b'Y') => SymKind::Boat, // \Y: radios and devices
+            _ => SymKind::Ht,                          // \j: work zone
+        }
+    }
+
+    /// The row's icon key (APRS-3.3, [`crate::screens::lists::Row2::icon`]): alternate (bit 16), code, overlay; never 0.
+    pub fn icon_key(self) -> u32 {
+        1 << 24 | (self.alternate() as u32) << 16 | (self.code as u32) << 8 | self.overlay().unwrap_or(0) as u32
+    }
+
+    /// The kind's name: the text shown where no icon is drawn.
+    pub fn name(self) -> &'static str {
+        self.kind().name()
     }
 }
 

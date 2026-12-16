@@ -135,6 +135,9 @@ pub static LINK_BAUD: Signal<M, u32> = Signal::new();
 pub static LINK_HELLOS: AtomicU16 = AtomicU16::new(0);
 pub static CABLE_BAUD: AtomicU32 = AtomicU32::new(115_200);
 pub static LINK_ON: AtomicBool = AtomicBool::new(false);
+/// SND-14 (decision 578): a link session on the cable (a valid frame within its time): with a speaker mic in, the
+/// Link task puts PC10 on the UART only while this holds.
+pub static LINK_SESSION: AtomicBool = AtomicBool::new(false);
 
 /// Bluetooth (manual chapter 29, roadmap 3d): the Link task moves USART1's bytes into `BT_IN` and sends `BT_OUT`,
 /// as it does the cable's; the UI task runs the terminal, the link or KISS on them ([`ferrite_app::ports`]).

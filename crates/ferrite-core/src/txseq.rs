@@ -81,6 +81,20 @@ impl Default for Cfg {
     }
 }
 
+/// TX-30.6 (decision 582, ferrite#537): the warning beep comes this long before the transmit timeout.
+pub const WARN_S: u16 = 30;
+/// TX-30.6: the warning beep's pitch (the alert tone's, TX-30.2) and length: short, as the microphone is off for it.
+pub const WARN_HZ: u16 = 1050;
+pub const WARN_MS: u16 = 150;
+
+/// TX-30.6: the sequencer's pre-alert for 0 8 1's timeout `timeout_s` when the sequencer's own timeout is
+/// `seq_timeout_s` (TX-30.4's backstop, a little after it; the sequencer keeps it within 30-600 s): [`WARN_S`] before
+/// 0 8 1's timeout, and none for a timeout of [`WARN_S`] or less.
+pub const fn prealert_s(timeout_s: u16, seq_timeout_s: u16) -> u8 {
+    let seq = if seq_timeout_s < 30 { 30 } else if seq_timeout_s > 600 { 600 } else { seq_timeout_s };
+    if timeout_s > WARN_S { (seq.saturating_sub(timeout_s) + WARN_S) as u8 } else { 0 }
+}
+
 /// VOX-12: the ID goes at the next unkey once this long has passed since the last one.
 pub const CW_ID_MS: u32 = 10 * 60_000;
 /// TX-31's duty limit (TX-38), a leaky bucket (to confirm on the bench): keyed time fills it, weighted by the power
@@ -568,6 +582,36 @@ mod tests {
         assert_eq!(t.key(&r, &mut p, 33_000, &mut Steps::default()), Ok(()));
     }
 
+    /// TX-30.6 (decision 582, ferrite#537): with the Radio task's backstop 5 s after 0 8 1's timeout (at 600 s the
+    /// sequencer's ceiling), the pre-alert comes 30 s before 0 8 1's timeout, once; a 30 s timeout has none.
+    #[test]
+    fn tx_30_6_warning_30_s_before_the_timeout() {
+        let backstop = 5;
+        for timeout in [60u16, 120, 600] {
+            let mut t = TxSeq::new();
+            let mut p = rx_on(mhz(446));
+            let cfg = Cfg { timeout_s: timeout + backstop, prealert_s: prealert_s(timeout, timeout + backstop), ..Cfg::default() };
+            t.key(&req(mhz(446)), &mut p, 0, &mut Steps::default()).unwrap();
+            let warn = (timeout - WARN_S) as u32 * 1000;
+            // the duty limit (TX-38) apart: an empty bucket at each tick
+            let mut at = |t: &mut TxSeq, ms: u32| {
+                (t.duty, t.duty_at) = (0, ms);
+                t.tick(&cfg, true, &mut p, ms, &mut Steps::default())
+            };
+            assert_eq!(at(&mut t, warn - 1), None, "{timeout} s");
+            assert_eq!(at(&mut t, warn), Some(Event::PreAlert), "{timeout} s");
+            assert_eq!(at(&mut t, warn + 1000), None, "once");
+        }
+        assert_eq!(prealert_s(30, 30 + backstop), 0, "a 30 s timeout: no warning");
+        let mut t = TxSeq::new();
+        let mut p = rx_on(mhz(446));
+        let cfg = Cfg { timeout_s: 30 + backstop, prealert_s: prealert_s(30, 30 + backstop), ..Cfg::default() };
+        t.key(&req(mhz(446)), &mut p, 0, &mut Steps::default()).unwrap();
+        for ms in (0..35_000).step_by(500) {
+            assert_eq!(t.tick(&cfg, true, &mut p, ms, &mut Steps::default()), None);
+        }
+    }
+
     /// TX-32 (TX audit F13): the battery under load cuts only after reading low for BATT_LOW_MS without a break;
     /// one low sample, or low readings broken by a good one, don't.
     #[test]
@@ -674,8 +718,10 @@ mod tests {
         let mut rep = Repeater::new(XbCfg { hang_ds: 0, flags: 0, ..XbCfg::DEFAULT }, 0);
         assert_eq!(rep.tick(0, [Some(true), None]), None, "side A opens");
         path.rx(Rx::Bk(Sel::rx(f[1])), Cause::Auto, 10, &mut Steps::default()).unwrap(); // the hop to B
-        assert_eq!(rep.tick(10, [None, Some(false)]), None);
-        assert_eq!(rep.tick(DETECT_MS + 10, [None, Some(false)]), Some(Cmd::Key { from: 0 }), "A's open, remembered");
+        // A is still heard open (ferrite#565: a side not listened to has its open dropped, so the hop waits on a
+        // pending side; here the path has moved anyway, the case this test is for).
+        assert_eq!(rep.tick(10, [Some(true), Some(false)]), None);
+        assert_eq!(rep.tick(DETECT_MS + 10, [Some(true), Some(false)]), Some(Cmd::Key { from: 0 }), "A, still open");
         assert_eq!(path.rx_now(), Rx::Bk(Sel::UhfRx), "listening to B, whose chip transmits");
         let r = Req { tx: f[1], rx: f[0], person: false, power: 0, ..req(f[1]) };
         let mut s = Steps::default();

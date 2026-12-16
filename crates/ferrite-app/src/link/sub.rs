@@ -77,6 +77,8 @@ pub struct Sub {
     ui_start: bool,
     /// The Live View carries the screen as drawn (LINK-19.5).
     texts: bool,
+    /// LINK-44.1: heard events carry the station's symbol.
+    symbols: bool,
     /// LINK-67: each state part's FNV-1a as last sent (the radio, slots A-C), when it was last looked at, and
     /// whether the next event sends them all.
     state: [u32; 4],
@@ -86,11 +88,13 @@ pub struct Sub {
     lists: [u32; 3],
     lists_seen: [u32; 3],
     lists_at: u32,
+    /// LINK-77: ACARS's header as last sent (FNV-1a).
+    acars: u32,
 }
 
 impl Sub {
     pub const fn new() -> Self {
-        Sub { mask: 0, gap_ms: 0, budget: 0, at: 0, seq: 0, ver: 0, dirty: false, heard: 0, msgs: [(0, 0); WATCHED], msgs_n: 0, log: 0, ui_at: 0, ui_frames: 0, ui_input: 0, ui_more: false, ui_start: false, texts: false, state: [0; 4], state_at: 0, state_all: false, lists: [0; 3], lists_seen: [0; 3], lists_at: 0 }
+        Sub { mask: 0, gap_ms: 0, budget: 0, at: 0, seq: 0, ver: 0, dirty: false, heard: 0, msgs: [(0, 0); WATCHED], msgs_n: 0, log: 0, ui_at: 0, ui_frames: 0, ui_input: 0, ui_more: false, ui_start: false, texts: false, symbols: false, state: [0; 4], state_at: 0, state_all: false, lists: [0; 3], lists_seen: [0; 3], lists_at: 0, acars: 0 }
     }
 }
 
@@ -145,8 +149,9 @@ fn watched(d: &dyn crate::data::Data) -> ([(u16, u8); WATCHED], u16) {
 impl Session {
     /// `SUBSCRIBE` (LINK-46): the mask, then optionally the UI's least gap (100 ms units) and flags.
     pub(super) fn subscribe<S: ChannelStore>(&mut self, st: &S, now: u32, p: &[u8], o: &mut Out) -> Status {
-        let Some(&mask) = p.first().filter(|&&m| m & !(ev::SUB_HEARD | ev::SUB_MSGS | ev::SUB_UI | ev::SUB_LOG | ev::SUB_STATE | ev::SUB_LISTS) == 0) else { return Status::BadArg };
+        let Some(&mask) = p.first().filter(|&&m| m & !(ev::SUB_HEARD | ev::SUB_MSGS | ev::SUB_UI | ev::SUB_LOG | ev::SUB_STATE | ev::SUB_LISTS | ev::SUB_ACARS) == 0) else { return Status::BadArg };
         let texts = p.get(2).is_some_and(|f| f & ev::TEXTS != 0);
+        let symbols = p.get(2).is_some_and(|f| f & ev::SYMBOLS != 0);
         let renew = p.get(2).is_some_and(|f| f & ev::RENEW != 0) && mask == self.sub.mask && texts == self.sub.texts;
         let gap = match p.get(1) {
             Some(&g) if g > 0 => g as u32 * 100,
@@ -160,6 +165,7 @@ impl Session {
             self.sub = Sub { mask, gap_ms: gap, at: now, seq: self.sub.seq, ver: d.version(), heard: heard_sig(d), msgs, msgs_n, log: log_top(d), ui_at: now, ui_start, texts, state_all: mask & ev::SUB_STATE != 0, lists: st.lists_versions(), lists_seen: st.lists_versions(), ..Sub::new() };
         }
         self.sub.gap_ms = gap;
+        self.sub.symbols = symbols; // LINK-44.1: a renew can change it
         o.put(&[mask, DICT_VERSION]);
         Status::Ok
     }
@@ -222,7 +228,7 @@ impl Session {
                     if let Some(s) = d.station(0) {
                         let mut o = Out { a: &mut p, n: 0 };
                         o.put(&[ev::HEARD, d.stations().min(255) as u8]);
-                        station(&mut o, &s);
+                        station(&mut o, &s, self.sub.symbols);
                         let n = o.n;
                         if self.emit(&p[..n], out) {
                             self.sub.heard = sig;
@@ -246,6 +252,9 @@ impl Session {
         }
         if self.sub.mask & ev::SUB_LISTS != 0 {
             self.lists_event(st, now, out);
+        }
+        if self.sub.mask & ev::SUB_ACARS != 0 {
+            self.acars_event(app, st, live, out);
         }
         if let Some(t) = ui.filter(|_| self.sub.mask & ev::SUB_UI != 0) {
             let since = now.wrapping_sub(self.sub.ui_at);
@@ -280,6 +289,20 @@ impl Session {
                 self.sub.ui_more = p[2] & MORE != 0;
                 self.emit(&p[..1 + n], out); // room was checked: it goes
             }
+        }
+    }
+
+    /// LINK-77: ACARS's header when it changed since the subscription's first look (the client reads it with
+    /// `ACARS` after subscribing: the first look only notes it).
+    #[inline(never)]
+    fn acars_event<S: ChannelStore>(&mut self, app: &App, st: &S, live: &LiveAll, out: &mut dyn Sink) {
+        let mut p = [0u8; 1 + ferrite_core::link::acars::HEAD];
+        p[0] = ev::ACARS;
+        let n = super::acars_head(app, st, live, &mut p[1..]);
+        let sig = fnv(FNV0, &p[1..1 + n]) | 1; // never 0: 0 is "not looked yet"
+        // the first look only notes it; then a change goes out once it's sent
+        if self.sub.acars == 0 || sig != self.sub.acars && self.emit(&p[..1 + n], out) {
+            self.sub.acars = sig;
         }
     }
 
@@ -424,11 +447,16 @@ impl Session {
 /// A station (LINK-44): flags (1 a position, 2 course and speed, 4 altitude), call (length, text), symbol, age
 /// (u32 s), times heard (u16), [lat, lon (i32, degrees x 1e7)], [course (u16, degrees), speed (u16, km/h)],
 /// [altitude (i32, m)], path (length, text: the digipeaters, the used one marked *), comment (length, text).
-pub(super) fn station(o: &mut Out, s: &Station) {
-    let flags = s.pos.is_some() as u8 | (s.course.is_some() as u8) << 1 | (s.alt_m.is_some() as u8) << 2;
+/// LINK-44.1: with `symbol`, flag 8 and the symbol's table and code after the kind.
+pub(super) fn station(o: &mut Out, s: &Station, symbol: bool) {
+    let flags = s.pos.is_some() as u8 | (s.course.is_some() as u8) << 1 | (s.alt_m.is_some() as u8) << 2
+        | if symbol { ferrite_core::link::HEARD_SYMBOL } else { 0 };
     o.put(&[flags]);
     o.text(s.call.as_bytes());
-    o.put(&[s.sym as u8]);
+    o.put(&[s.sym.kind() as u8]); // LINK-44: the kind, as before
+    if symbol {
+        o.put(&[s.sym.table, s.sym.code]);
+    }
     o.put(&s.ago_s.to_le_bytes());
     o.put(&s.times.to_le_bytes());
     if let Some(p) = s.pos {
@@ -446,8 +474,8 @@ pub(super) fn station(o: &mut Out, s: &Station) {
     o.text(s.comment.as_bytes());
 }
 
-fn station_len(s: &Station) -> usize {
-    1 + 1 + s.call.len() + 1 + 4 + 2 + if s.pos.is_some() { 8 } else { 0 } + if s.course.is_some() { 4 } else { 0 } + if s.alt_m.is_some() { 4 } else { 0 } + 1 + s.via.len() + 1 + s.comment.len()
+fn station_len(s: &Station, symbol: bool) -> usize {
+    1 + 1 + s.call.len() + 1 + 2 * symbol as usize + 4 + 2 + if s.pos.is_some() { 8 } else { 0 } + if s.course.is_some() { 4 } else { 0 } + if s.alt_m.is_some() { 4 } else { 0 } + 1 + s.via.len() + 1 + s.comment.len()
 }
 
 /// A message (LINK-44): flags (1 in, to us), state (0 unread, 1 read, 2 pending, 3 acked, 4 retrying, 5 failed,
@@ -486,6 +514,8 @@ pub(super) fn heard_at<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> (Statu
     let n = if max_s == 0 { all } else { (0..all).filter(|&i| within(i)).count() as u16 };
     o.put(&[n.min(255) as u8]);
     let from = p.first().copied().unwrap_or(0) as u16;
+    // LINK-44.1: with the symbols when asked
+    let symbols = p.get(3).is_some_and(|f| f & ferrite_core::link::HEARD_SYMBOLS != 0);
     let (mut k, mut i) = (0u16, 0u16); // k: the index among those within; i: in the whole list
     while i < all && k < from {
         k += within(i) as u16;
@@ -497,10 +527,10 @@ pub(super) fn heard_at<S: ChannelStore>(st: &S, p: &[u8], o: &mut Out) -> (Statu
             continue;
         }
         let Some(s) = d.station(i) else { break };
-        if o.n + station_len(&s) > MAX_PAYLOAD {
+        if o.n + station_len(&s, symbols) > MAX_PAYLOAD {
             break;
         }
-        station(o, &s);
+        station(o, &s, symbols);
         (i, k) = (i + 1, k + 1);
     }
     (Status::Ok, Some(k).filter(|&k| k < n.min(255) && k > from))
@@ -692,7 +722,7 @@ pub(super) fn aprs_apply(app: &mut App, rec: &[u8], o: &mut Out) -> Status {
             return o.invalid(txt!("message sound or symbol out of range"));
         }
         if !(crate::aprs::TXDELAY_MIN..=crate::aprs::TXDELAY_MAX).contains(&c.txdelay) || c.tx_level > 2 {
-            return o.invalid(txt!("TX delay: 10-100 (in 10 ms); TX level: 0-2"));
+            return o.invalid(txt!("TX delay: 10-100 (in 10 ms); Deviation: 0-2"));
         }
         if c.comment[n..].iter().any(|&b| b != 0) || !c.comment[..n].iter().all(|&b| (b' '..=b'~').contains(&b)) {
             return o.invalid(txt!("comment: up to 40 characters"));

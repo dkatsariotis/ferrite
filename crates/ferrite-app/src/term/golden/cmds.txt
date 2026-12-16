@@ -648,7 +648,7 @@
 > dump
   writes false
   dump
-  | # Ferrite dump v1, firmware 0.9.13
+  | # Ferrite dump v1, firmware 0.9.15
   | # One command per line, as typed after : in the terminal; :load reads it back. # starts a note.
   | # Channels and zones are merged by number: lines replace what they name, nothing else is deleted.
   | # Settings, by their numbers in the radio's menu
@@ -698,7 +698,7 @@
   | set 0 5 9 1 WIDE1-1,WIDE2-1       # Path
   | set 0 5 9 2 None                  # Custom path
   | set 0 5 9 3 300 ms                # TX delay
-  | set 0 5 9 4 Mid                   # TX level
+  | set 0 5 9 4 Mid                   # Deviation
   | set 0 5 9 5 16 bytes              # FX.25 on TX
   | set 0 5 9 6 On                    # Mute speaker
   | set 0 5 9 7 APRS first            # Shared VHF
@@ -730,6 +730,8 @@
   | set 0 7 5 5 Packet                # Message sound
   | set 0 7 5 6 Max                   # Message volume
   | set 0 7 5 7 Off                   # Talk permit
+  | set 0 7 5 8 +0                    # Permit volume
+  | set 0 7 5 9 On                    # RX noise gate
   | set 0 7 6 RX, TX, heartbeat       # LEDs
   | set 0 7 7 1 Level 1               # Battery Save
   | set 0 7 7 2 Auto                  # Low Power Mode
@@ -740,7 +742,8 @@
   | set 0 8 2 1 Off                   # VOX
   | set 0 8 2 2 5                     # Level
   | set 0 8 2 3 2 s                   # Tail
-  | set 0 8 3 8                       # Mic gain
+  | set 0 8 3 1 8                     # Radio mic
+  | set 0 8 3 2 9                     # Speaker mic
   | set 0 8 4 Off                     # End tone
   | set 0 8 5 3 100 ms                # Speed
   | set 0 8 5 4 On                    # Sidetone
@@ -918,7 +921,7 @@
 > dump
   writes false
   dump
-  | # Ferrite dump v1, firmware 0.9.13
+  | # Ferrite dump v1, firmware 0.9.15
   | # One command per line, as typed after : in the terminal; :load reads it back. # starts a note.
   | # Channels and zones are merged by number: lines replace what they name, nothing else is deleted.
   | # Settings, by their numbers in the radio's menu
@@ -968,7 +971,7 @@
   | set 0 5 9 1 WIDE1-1,WIDE2-1       # Path
   | set 0 5 9 2 None                  # Custom path
   | set 0 5 9 3 300 ms                # TX delay
-  | set 0 5 9 4 Mid                   # TX level
+  | set 0 5 9 4 Mid                   # Deviation
   | set 0 5 9 5 16 bytes              # FX.25 on TX
   | set 0 5 9 6 On                    # Mute speaker
   | set 0 5 9 7 APRS first            # Shared VHF
@@ -1000,6 +1003,8 @@
   | set 0 7 5 5 Packet                # Message sound
   | set 0 7 5 6 Max                   # Message volume
   | set 0 7 5 7 Off                   # Talk permit
+  | set 0 7 5 8 +0                    # Permit volume
+  | set 0 7 5 9 On                    # RX noise gate
   | set 0 7 6 RX, TX, heartbeat       # LEDs
   | set 0 7 7 1 Level 1               # Battery Save
   | set 0 7 7 2 Auto                  # Low Power Mode
@@ -1010,7 +1015,8 @@
   | set 0 8 2 1 Off                   # VOX
   | set 0 8 2 2 5                     # Level
   | set 0 8 2 3 2 s                   # Tail
-  | set 0 8 3 8                       # Mic gain
+  | set 0 8 3 1 8                     # Radio mic
+  | set 0 8 3 2 9                     # Speaker mic
   | set 0 8 4 Off                     # End tone
   | set 0 8 5 3 100 ms                # Speed
   | set 0 8 5 4 On                    # Sidetone

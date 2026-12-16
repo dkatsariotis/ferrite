@@ -687,7 +687,7 @@ impl Sim {
             bk.wake(); // `wake_start`
         }
         chip::rx_retune(&mut bk, order, was.as_ref(), &setup, None);
-        chip::rx_data(&mut bk, setup.data);
+        chip::rx_data(&mut bk, chip::rx_data_bits(&setup));
         self.chips[n as usize].0.guard = false;
         self.rx_set[n as usize] = Some(setup);
     }

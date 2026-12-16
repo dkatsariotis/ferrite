@@ -2450,3 +2450,73 @@ fn phone_position_with_its_flags() {
     p.push(0);
     assert_eq!(pc.ask(msg::PHONE_POS, &p).0, Status::BadArg as u8);
 }
+
+/// LINK-77, ACARS-13 (decision 588): `ACARS` alone gives the header (listening, the frequency, the count, the list's version);
+/// with an index and an offset, that message and its text from there; a joined message's text whole across
+/// answers; an index past the list `not found`, an offset past its text or another length `bad argument`. STATE's
+/// radio flag 64 says ACARS mode holds the receivers.
+#[test]
+fn acars_by_command() {
+    use ferrite_core::link::acars as la;
+    let mut pc = Pc::new(true);
+    // the sample store holds the sample traffic (ACARS-8)
+    let (s, h) = pc.ask(msg::ACARS, &[]);
+    assert_eq!((s, h.len(), h[0] & la::LISTENING), (Status::Ok as u8, la::HEAD, 0), "not listening");
+    let count = h[5] as u16;
+    assert!(count > 1);
+    assert_eq!(count, pc.st.acars.len());
+    assert_ne!(u32::from_le_bytes([h[6], h[7], h[8], h[9]]), 0, "the list's version");
+    for i in 0..count {
+        let (m, text) = pc.st.acars.log().get(i).map(|(m, t)| (m, t.to_vec())).unwrap();
+        let mut got = Vec::new();
+        loop {
+            let at = got.len() as u16;
+            let (s, a) = pc.ask(msg::ACARS, &[i as u8, at as u8, (at >> 8) as u8]);
+            assert_eq!(s, Status::Ok as u8);
+            let b = &a[la::HEAD..];
+            assert_eq!((&b[17..24], b[4], &b[5..7]), (&m.reg[..], m.flags, &m.label[..]));
+            assert_eq!(u32::from_le_bytes([b[0], b[1], b[2], b[3]]), (pc.app.now / 1000).wrapping_sub(m.at_s), "seconds ago");
+            assert_eq!(u16::from_le_bytes([b[34], b[35]]) as usize, text.len());
+            got.extend_from_slice(&b[la::FIXED..]);
+            if got.len() >= text.len() || b.len() == la::FIXED {
+                break;
+            }
+        }
+        assert_eq!(got, text, "message {i}'s text whole");
+    }
+    assert_eq!(pc.ask(msg::ACARS, &[count as u8, 0, 0]).0, Status::NotFound as u8);
+    let long = pc.st.acars.log().get(0).unwrap().1.len() as u16 + 1;
+    assert_eq!(pc.ask(msg::ACARS, &[0, long as u8, (long >> 8) as u8]).0, Status::BadArg as u8);
+    assert_eq!(pc.ask(msg::ACARS, &[0]).0, Status::BadArg as u8);
+    // the radio part's flags: ACARS mode holds the receivers
+    assert_eq!(pc.ask(msg::STATE, &[]).1[2] & ferrite_core::link::state::ACARS, 0);
+    pc.app.radio.mode = crate::screens::activity::Mode::Acars;
+    assert_ne!(pc.ask(msg::STATE, &[]).1[2] & ferrite_core::link::state::ACARS, 0);
+}
+
+/// LINK-44.1, LINK-50: a streamed `HEARD` keeps its options page after page, so every frame's stations carry their
+/// symbols (the apps read the heard list this way).
+#[test]
+fn streamed_heard_keeps_the_symbols() {
+    use ferrite_core::link::{HEARD_SYMBOL, HEARD_SYMBOLS};
+    let mut pc = Pc::new(true);
+    let mut w = [0u8; MAX_WIRE];
+    let n = wire::build(msg::STREAM, 90, &[msg::HEARD, 0, 0, 0, HEARD_SYMBOLS], &mut w).unwrap();
+    pc.raw(&w[..n]);
+    let mut out = Wire(Vec::new());
+    for _ in 0..64 {
+        pc.now += 10;
+        pc.link.poll(&mut pc.app, &pc.st, &pc.dev, &LiveAll::default(), pc.now, &mut out);
+    }
+    let frames: Vec<Vec<u8>> = out.0.split_mut(|&b| b == 0).filter(|f| !f.is_empty()).map(|f| wire::parse(f).unwrap().payload[1..].to_vec()).collect();
+    assert!(!frames.is_empty());
+    let mut stations = 0;
+    for f in &frames {
+        // the count, then whole stations: the first's flags say a symbol follows
+        if f.len() > 1 {
+            assert_ne!(f[1] & HEARD_SYMBOL, 0, "every page keeps the option: {frames:?}");
+            stations += 1;
+        }
+    }
+    assert!(stations >= 1);
+}

@@ -902,6 +902,19 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
 
     fn push(&self, j: Job) -> bool {
         let n = self.queued.get() as usize;
+        // CHAN-38: a channel written again while its last write still waits at the queue's end replaces that write (a
+        // knob turned through the tones writes the channel at every detent; the newest is the one to keep). Only the
+        // last: one before another write to it would move past that write.
+        if let (Job::Write(ChanWrite::Put { ch, from: None }), true) = (&j, n > 0) {
+            let tail = (self.head.get() as usize + n - 1) % QUEUE;
+            let mut jobs = self.jobs.borrow_mut();
+            if let Some(Job::Write(ChanWrite::Put { ch: c, from: None })) = &jobs[tail] {
+                if c.num == ch.num {
+                    jobs[tail] = Some(j);
+                    return true;
+                }
+            }
+        }
         if n == QUEUE {
             return false;
         }
@@ -921,6 +934,11 @@ impl<N: Nor, D: Data> FlashStore<N, D> {
         self.queued.set(self.queued.get() - 1);
         self.running.set(true); // taken: not idle until `run` has done it (decision 339)
         j
+    }
+
+    /// CHAN-38: the queue has no room: a write refused now is tried again on the next pass, never dropped.
+    pub fn queue_full(&self) -> bool {
+        self.queued.get() as usize == QUEUE
     }
 
     /// Writes are waiting.

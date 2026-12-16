@@ -101,6 +101,38 @@ impl Radio {
         }
     }
 
+    /// TX-30.6 (decision 582, ferrite#537): the timeout's warning beep, 30 s before 0 8 1's timeout (the sequencer's
+    /// pre-alert), on the speaker while still keyed, at Beep volume. Only on a voice key-up: never a data one (APRS,
+    /// SSTV: DAC1 may be theirs, SSTV-5.6), a DTMF sequence being dialled or a bench test. The microphone is off for it
+    /// as for the talk permit (TONE-21.1): REG_30 to tone transmit with the generator silent (`keyed_quiet`), the beep
+    /// from DAC1 to the speaker amplifier only (PC12 low, DAC channel 2 untouched: TX-26.1), the tone and speaker off,
+    /// [`ferrite_core::permit::GUARD_MS`], then the microphone back with its read-back. The far end hears a quiet
+    /// carrier for about 0.2 s.
+    async fn tx_warn(&mut self) {
+        let Some(n) = self.tx.chip.filter(|&n| self.has(n)) else { return };
+        #[cfg(feature = "bench")]
+        let testing = self.tx.test_playing || self.tx.bk.is_some() || self.tx.suite.is_some() || self.tx.test_extra.is_some();
+        #[cfg(not(feature = "bench"))]
+        let testing = false;
+        #[cfg(feature = "bench-extra")]
+        let testing = testing || self.fsk.is_some();
+        if self.tx.data.is_some() || self.tx.dial.is_some() || testing {
+            return;
+        }
+        radio_chip::keyed_quiet(&mut self.chip(n));
+        speaker(true);
+        crate::hal::tone::start(txseq::WARN_HZ as u32, self.beep_level);
+        Timer::after_millis(txseq::WARN_MS as u64).await;
+        crate::hal::tone::stop();
+        speaker(false); // with the tone, before the guard (TONE-21.1's order)
+        Timer::after_millis(ferrite_core::permit::GUARD_MS as u64).await;
+        let (_, mic_ok) = radio_chip::keyed_tone(&mut self.chip(n), None, None, false);
+        if !mic_ok {
+            log(b"tx mic read-back failed, chip ", n as u32);
+        }
+        log(b"tx timeout warning, chip ", n as u32);
+    }
+
     /// LINK-20, TX-47: unkey as a cut (a remote key-up whose keepalive or session was lost): no end tone, CW ID or
     /// carrier hold, as the timeout's.
     pub(super) async fn transmit_cut(&mut self) {
@@ -321,10 +353,15 @@ impl Radio {
     pub(super) fn tx_chip_setup(&mut self, freq: Freq10, narrow: bool, tone: u16, data: bool) -> radio_chip::TxSetup {
         self.tx.narrow = narrow;
         let tone_dev = self.tx.cal.map_or(0, |c| c.tone_dev(tone, self.tone_level));
-        // VOX-15.2: a key-up on the speaker mic (its PTT, or VOX/the link with one plugged in, SND-12.7) one step up
+        // VOX-15.2, VOX-15.4: a key-up on the speaker mic (its PTT, or VOX/the link with one plugged in, SND-12.7)
+        // at Speaker mic gain, on the radio's own mic at Mic gain
         let spk = ferrite_radio::ptt::mic_src(acc_plugged(), ptt_pressed()) == ferrite_core::msg::MIC_SRC_SPK;
-        // VOX-15.3: Mic gain 10 to 12 go on through the pre-emphasis gain; a data key-up keeps stock's
-        let (mic, pre) = if data { (ferrite_core::vox::MIC_DATA, ferrite_core::vox::PRE_STOCK) } else { ferrite_core::vox::mic_reg_for(self.tx.mic, spk) };
+        // VOX-15.3: 10 to 12 go on through the pre-emphasis gain; a data key-up keeps stock's
+        let (mic, pre) = if data {
+            (ferrite_core::vox::MIC_DATA, ferrite_core::vox::PRE_STOCK)
+        } else {
+            ferrite_core::vox::mic_regs(ferrite_core::vox::key_up_gain(self.tx.mic, self.tx.spk_mic, spk))
+        };
         self.tx.meter_gain = (mic, pre); // TX-12.5
         let freq = self.tx.cal.map_or(freq, |c| c.tx_word(freq)); // CAL-12: the factory crystal trim
         // SND-15.1: 0 8 8 6 and 0 8 8 7 on the mic's voice (the chip keeps the high-pass in with a sub-tone,
@@ -348,7 +385,9 @@ impl Radio {
         let cfg = self.tx_cfg();
         if let Some(e) = self.tx.seq.tick(&cfg, batt, &mut self.path, now, &mut st) {
             self.run(&st).await;
-            if e != txseq::Event::PreAlert {
+            if e == txseq::Event::PreAlert {
+                self.tx_warn().await; // TX-30.6
+            } else {
                 log(b"tx unkeyed by the sequencer ", e as u32);
                 self.unkeyed();
                 self.live.tx.refusals = self.live.tx.refusals.wrapping_add(1); // TX-50
@@ -361,8 +400,10 @@ impl Radio {
         }
     }
 
-    /// The sequencer's settings from what the UI has sent: the keyed slot's end tone and tail, CW ID with a
-    /// callsign (VOX-10); none of the end tone or ID after a dialled sequence (TONE-11).
+    /// The sequencer's settings from what the UI has sent: the timeout a little after the UI's own (0 8 1, sent as
+    /// [`RadioCmd::TxTimeout`]: the UI unkeys first; this is the backstop, TX-30.4) with the warning beep's pre-alert
+    /// 30 s before the UI's (TX-30.6); the keyed slot's end tone and tail, CW ID with a callsign (VOX-10); none of
+    /// the end tone or ID after a dialled sequence (TONE-11).
     pub(super) fn tx_cfg(&self) -> txseq::Cfg {
         let s = self.tx.slot as usize % 4;
         let voice = !self.tx.dialled;
@@ -372,7 +413,7 @@ impl Radio {
             cw_each: self.tx.cw == 2,
             tail: self.tx.tail[s],
             timeout_s: self.tx.timeout_s + TX_BACKSTOP_S,
-            ..TX_CFG
+            prealert_s: txseq::prealert_s(self.tx.timeout_s, self.tx.timeout_s + TX_BACKSTOP_S), // TX-30.6
         }
     }
 

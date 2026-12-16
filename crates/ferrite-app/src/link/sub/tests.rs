@@ -328,7 +328,7 @@ fn aprs_events() {
     pc.aprs_second();
     pc.aprs_second();
     assert!(pc.events(2000).is_empty());
-    assert_eq!(pc.ask(msg::SUBSCRIBE, &[0x40]).0, Status::BadArg as u8);
+    assert_eq!(pc.ask(msg::SUBSCRIBE, &[0x80]).0, Status::BadArg as u8, "a bit nothing uses (64 is ACARS since LINK-77)");
 }
 
 #[derive(Default)]
@@ -652,4 +652,67 @@ fn phone_position_message() {
     assert_eq!(pc.ask(msg::PHONE_POS, &p[..13]).0, Status::BadArg as u8);
     p[..4].copy_from_slice(&910_000_000i32.to_le_bytes());
     assert_eq!(pc.ask(msg::PHONE_POS, &p).0, Status::Invalid as u8);
+}
+
+/// LINK-77: subscribed to ACARS, a message heard (the list's version moves) is one event with the header as
+/// `ACARS` answers it; nothing while nothing changes, and nothing at the subscription's first look.
+#[test]
+fn acars_events() {
+    use ferrite_core::link::acars as la;
+    let mut pc = Pc::new(false);
+    assert_eq!(pc.ask(msg::SUBSCRIBE, &[ev::SUB_ACARS]).0, 0);
+    assert!(pc.events(1000).is_empty(), "nothing changed");
+    let v0 = pc.st.acars.version();
+    crate::acars::sample::feed(&pc.st.acars, 3, crate::acars::FREQS[0], pc.app.now / 1000);
+    assert_ne!(pc.st.acars.version(), v0);
+    let e = pc.events(1000);
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!((e[0][0], e[0].len()), (ev::ACARS, 1 + la::HEAD));
+    let (_, h) = pc.ask(msg::ACARS, &[]);
+    assert_eq!(e[0][1..], h[..], "the header as ACARS gives it");
+    assert!(pc.events(1000).is_empty(), "said once");
+}
+
+/// LINK-44.1 (decision 589): `HEARD` with its fourth byte's 1 gives each station's symbol: flag 8, then the table and
+/// code after the kind; the rest of the record as without. Without the byte, records are as before.
+#[test]
+fn heard_with_symbols() {
+    use ferrite_core::link::{HEARD_SYMBOL, HEARD_SYMBOLS};
+    let mut pc = Pc::new(false);
+    let (_, plain) = pc.ask(msg::HEARD, &[0]);
+    let (s, a) = pc.ask(msg::HEARD, &[0, 0, 0, HEARD_SYMBOLS]);
+    assert_eq!(s, 0);
+    let first = pc.st.station(0).unwrap();
+    let kind = 3 + a[2] as usize;
+    assert_eq!(plain[1] & HEARD_SYMBOL, 0, "not asked: as before");
+    assert_eq!(a[1] & HEARD_SYMBOL, HEARD_SYMBOL);
+    assert_eq!(a[kind], first.sym.kind() as u8);
+    assert_eq!(a[kind + 1..kind + 3], [first.sym.table, first.sym.code]);
+    assert_eq!(a[kind + 3..kind + 9], plain[kind + 1..kind + 7], "then the age and times heard, as without");
+}
+
+/// LINK-44.1: subscribed with `SUBSCRIBE`'s flag 4, a heard event carries the station's symbol; without it, not.
+#[test]
+fn heard_events_with_symbols() {
+    use ferrite_core::link::HEARD_SYMBOL;
+    for with in [false, true] {
+        let mut pc = Pc::new(false);
+        let flags = if with { ev::SYMBOLS } else { 0 };
+        assert_eq!(pc.ask(msg::SUBSCRIBE, &[ev::SUB_HEARD, 0, flags]).0, 0);
+        let mut seen = 0;
+        for _ in 0..12 {
+            pc.aprs_second(); // the sample hears a station at 8 s
+            pc.ask(msg::SUBSCRIBE, &[ev::SUB_HEARD, 0, ev::RENEW | flags]);
+            for e in pc.events(300).iter().filter(|e| e[0] == ev::HEARD) {
+                let s = pc.st.station(0).unwrap();
+                let kind = 4 + e[3] as usize;
+                assert_eq!(e[2] & HEARD_SYMBOL != 0, with);
+                if with {
+                    assert_eq!(e[kind + 1..kind + 3], [s.sym.table, s.sym.code]);
+                }
+                seen += 1;
+            }
+        }
+        assert!(seen >= 1, "a station heard (with {with})");
+    }
 }

@@ -358,6 +358,12 @@ pub static CAPTURE_MAX_MS: AtomicU32 = AtomicU32::new(0);
 /// squelch, and the demodulator hearing 1200-baud data (each start of its carrier detect). With the squelch's
 /// opens (SQL-19.4), a packet lost shows where: no open, no capture, nothing heard, or heard but not framed.
 pub static CAPTURES: AtomicU32 = AtomicU32::new(0);
+/// APRS-56.7 (ferrite#566): captures found dead (running, but no half for [`CAPTURE_DEAD_MS`]) and started again.
+/// A shared register written back stale (ADC1's CTRL2, the APB clock enables) left the capture running with no
+/// samples, and APRS deaf until a restart; `hal::modify_shared` closes that, and this catches whatever else does it.
+pub static CAPTURE_RESTARTS: AtomicU32 = AtomicU32::new(0);
+/// A capture announces a half every 8 ms; none for this long and it's dead.
+pub const CAPTURE_DEAD_MS: u64 = 100;
 pub static HEARD: AtomicU32 = AtomicU32::new(0);
 /// APRS-56.4: the longest a capture half waited for the DSP task after its interrupt, and the longest the task
 /// spent on one, us since power-on: a half is 8 ms, so their sum over that loses audio (`late`).
@@ -496,7 +502,17 @@ pub async fn task() {
         let test = TXTEST.wait();
         #[cfg(not(all(feature = "tx", feature = "bench")))]
         let test = core::future::pending::<Option<core::convert::Infallible>>();
-        match select4(DSP.receive(), audio::ADC_HALF.wait(), select(AFSK_TX.wait(), SSTV_TX.wait()), test).await {
+        // APRS-56.7: while capturing, a half or, after CAPTURE_DEAD_MS without one, None (the capture is dead)
+        let half = async {
+            if !capturing {
+                return Some(audio::ADC_HALF.wait().await);
+            }
+            match select(audio::ADC_HALF.wait(), embassy_time::Timer::after_millis(CAPTURE_DEAD_MS)).await {
+                Either::First(h) => Some(h),
+                Either::Second(()) => None,
+            }
+        };
+        match select4(DSP.receive(), half, select(AFSK_TX.wait(), SSTV_TX.wait()), test).await {
             Either4::First(DspCmd::SstvForce(vis)) => slot.sstv_force(vis, sstv_found),
             Either4::First(cmd @ (DspCmd::Decoder(_) | DspCmd::Audio(_) | DspCmd::Meter(_) | DspCmd::Squelch(_) | DspCmd::Sstv(_) | DspCmd::Acars(_))) => {
                 match cmd {
@@ -566,7 +582,14 @@ pub async fn task() {
                 capturing = want;
             }
             Either4::First(DspCmd::Beep { .. }) => {} // beeps are the BK4829's (SND-11)
-            Either4::Second(half) => {
+            Either4::Second(None) => {
+                // APRS-56.7: running with no samples: started again from scratch, and counted
+                audio::capture_stop();
+                adc::init();
+                audio::capture_start();
+                CAPTURE_RESTARTS.fetch_add(1, Relaxed);
+            }
+            Either4::Second(Some(half)) => {
                 // APRS-56.4: the half's wake and work times, bench builds only (decision 363)
                 #[cfg(feature = "bench")]
                 let (t0, mhz) = (crate::hal::time::cycles(), crate::hal::clock::mhz().max(1));
