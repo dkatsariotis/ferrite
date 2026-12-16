@@ -56,8 +56,8 @@ fn run(level: Level, activity_at_ms: Option<u32>) -> Trace {
         // A chip reports squelch only while it had the receive path on the previous turn.
         let listened = [path == Some(0) && awake[0], path == Some(1) && awake[1]];
         let out = watcher.turn(now, &cfg, [false; 2], listened, false);
-        awake = watch::awake(&out, path, kept);
         path = hop.next(now, &out, 0);
+        awake = watch::awake(&out, path, kept);
 
         if saver.asleep() {
             trace.asleep_ticks += 1;
