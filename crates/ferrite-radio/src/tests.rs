@@ -1685,6 +1685,11 @@ fn battery_save_sleep_then_watch_wake_rebuilds_uhf_receive_setup() {
         rx_tone: 885, rx_tail: false, data: false, voice_off: 0,
     };
 
+    // Reference: the same target slot tuned from a clean chip, using the production full-tune routine.
+    let mut expected = bk();
+    chip::tune(&mut expected, &b_slot);
+    let expected = expected.release();
+
     let mut b = bk();
     chip::tune(&mut b, &a);
     let bus = b.release();
@@ -1699,19 +1704,17 @@ fn battery_save_sleep_then_watch_wake_rebuilds_uhf_receive_setup() {
     // Watch returns to this UHF chip. Wake the supplies and honour the production settle.
     let (woke_at, wait_ms) = chip::wake_start(&mut b, Settle::DEFAULT, None, 100);
     assert_eq!((woke_at, wait_ms), (100, Settle::DEFAULT.wake_ms as u32));
-    // The timer has elapsed; perform the same full receive setup used by tune_finish after sleep.
+    // The timer has elapsed; perform the full receive setup used by tune_finish after sleep.
     chip::tune_rest_sq(&mut b, &b_slot, Some((0x1234, 0x5678)));
     chip::rx_data(&mut b, chip::rx_data_bits(&b_slot));
     let bus = b.release();
 
-    let word = b_slot.freq * 10;
-    assert_eq!(bus.regs[reg::FREQ_LO as usize], word as u16, "new UHF slot frequency low word");
-    assert_eq!(bus.regs[reg::FREQ_HI as usize], (word >> 16) as u16, "new UHF slot frequency high word");
-    assert_eq!(bus.last(reg::RF_FILTER), Some(0x4008), "fresh narrow-band setup");
-    assert_eq!(bus.last(reg::AF_FILTERS), Some(0), "voice FM demodulator filters");
-    assert_eq!(bus.last(reg::SQ_RSSI), Some(0x1234), "fresh squelch RSSI threshold");
-    assert_eq!(bus.last(reg::SQ_NOISE), Some(0x5678), "fresh squelch noise threshold");
-    assert_eq!(bus.last(reg::POWER), Some(0xBFF1), "receive enabled last");
+    for register in [reg::FREQ_LO, reg::FREQ_HI, reg::RF_FILTER, reg::AF_FILTERS, reg::SQ_RSSI, reg::SQ_NOISE, reg::POWER] {
+        assert_eq!(
+            bus.regs[register as usize], expected.regs[register as usize],
+            "register {register:#04x} must match a clean full tune"
+        );
+    }
     let writes = &bus.writes;
     let at = |r| writes.iter().rposition(|w| w.0 == r).expect("register written");
     assert!(at(reg::POWER) > at(reg::SQ_NOISE));
