@@ -1777,3 +1777,62 @@ fn battery_save_wake_then_watch_repeatedly_hops_between_uhf_slots() {
         was = next;
     }
 }
+
+
+// WATCH-8 / SQL-18.10: check the production receive-order decision across the
+// user's UHF-UHF and VHF-VHF layouts after a Battery Save wake. The UHF chip
+// only alternates between two otherwise-identical voice setups; the VHF chip
+// also has APRS C's distinct data receive setup.
+#[test]
+fn watch_receive_order_after_battery_save_wake_matches_band_layout() {
+    let a_uhf = RxSetup {
+        freq: mhz(438) + 60_000,
+        narrow: false,
+        am: false,
+        rx_tone: 0,
+        rx_tail: false,
+        data: false,
+        voice_off: 0,
+    };
+    let b_uhf = RxSetup { freq: mhz(439), ..a_uhf };
+
+    // The chip has completed its full receive setup after waking. Subsequent
+    // Watch turns change frequency only, so each A/B hop must stay on the
+    // light receive path, muted during the hop.
+    for (was, next) in [(a_uhf, b_uhf), (b_uhf, a_uhf)] {
+        let order = chip::rx_order(Some(false), true, Some(&was), &next, false);
+        assert_eq!(order, chip::RxOrder::Light { mute: true });
+    }
+
+    let a_vhf = RxSetup { freq: mhz(144) + 10_000, ..a_uhf };
+    let b_vhf = RxSetup { freq: mhz(144) + 20_000, ..a_uhf };
+    let c_aprs = RxSetup {
+        freq: mhz(144) + 80_000,
+        data: true,
+        ..a_uhf
+    };
+
+    // VHF A/B are voice-only frequency hops too.
+    for (was, next) in [(a_vhf, b_vhf), (b_vhf, a_vhf)] {
+        let order = chip::rx_order(Some(false), true, Some(&was), &next, false);
+        assert_eq!(order, chip::RxOrder::Light { mute: true });
+    }
+
+    // Moving between voice and APRS changes the receive setup, so it must
+    // not be mistaken for a frequency-only light retune.
+    assert_eq!(
+        chip::rx_order(Some(false), true, Some(&a_vhf), &c_aprs, false),
+        chip::RxOrder::Full
+    );
+    assert_eq!(
+        chip::rx_order(Some(false), true, Some(&c_aprs), &a_vhf, false),
+        chip::RxOrder::Full
+    );
+
+    // If audio is already open, the production policy keeps receive running
+    // and applies only the changed setup instead of the full sleep/power order.
+    assert_eq!(
+        chip::rx_order(Some(false), true, Some(&a_vhf), &c_aprs, true),
+        chip::RxOrder::Changed
+    );
+}
