@@ -1722,3 +1722,58 @@ fn battery_save_sleep_then_watch_wake_rebuilds_uhf_receive_setup() {
     assert!(at(reg::SQ_NOISE) > at(reg::RF_FILTER));
     assert!(at(reg::RF_FILTER) > at(reg::FREQ_HI));
 }
+
+/// PWR-21 / WATCH-8: after Battery Save wakes the UHF chip, Watch may retune it repeatedly
+/// between A and B. Exercise the same full-wake then frequency-only retune path used by
+/// Radio::tune_finish, and compare each resulting receive setup with a clean tune.
+#[test]
+fn battery_save_wake_then_watch_repeatedly_hops_between_uhf_slots() {
+    let a = RxSetup {
+        freq: mhz(438) + 60_000, narrow: false, am: false,
+        rx_tone: 0, rx_tail: false, data: false, voice_off: 0,
+    };
+    let b_slot = RxSetup { freq: mhz(439), ..a };
+    let sq = (0x1234, 0x5678);
+
+    let mut actual = bk();
+    chip::tune(&mut actual, &a);
+
+    // Battery Save sleeps the UHF chip while APRS C remains on the other chip.
+    chip::sleep_begin(&mut actual);
+    actual.ldo_sleep();
+
+    // Wake and perform the full receive setup for A, as tune_start/tune_finish do.
+    let (woke_at, wait_ms) = chip::wake_start(&mut actual, Settle::DEFAULT, None, 100);
+    assert_eq!((woke_at, wait_ms), (100, Settle::DEFAULT.wake_ms as u32));
+    chip::tune_rest_sq(&mut actual, &a, Some(sq));
+    chip::rx_data(&mut actual, chip::rx_data_bits(&a));
+
+    let mut was = a;
+    for next in [b_slot, a, b_slot, a, b_slot] {
+        // After the full wake, the chip is receiving; only the frequency changes on
+        // these ordinary Watch turns, so production selects the light retune.
+        let order = chip::rx_order(Some(false), true, Some(&was), &next, false);
+        assert_eq!(order, chip::RxOrder::Light { mute: true });
+
+        chip::rx_retune(&mut actual, order, Some(&was), &next, Some(sq));
+        chip::rx_data(&mut actual, chip::rx_data_bits(&next));
+
+        let mut expected = bk();
+        chip::tune(&mut expected, &next);
+        chip::squelch(&mut expected, sq);
+        let got = actual.release();
+        let want = expected.release();
+        for register in [
+            reg::FREQ_LO, reg::FREQ_HI, reg::RF_FILTER, reg::AF_FILTERS,
+            reg::SQ_RSSI, reg::SQ_NOISE, reg::POWER,
+        ] {
+            assert_eq!(
+                got.regs[register as usize], want.regs[register as usize],
+                "slot at {} MHz: register {register:#04x} differs after sleep/wake hop",
+                next.freq / 100_000
+            );
+        }
+        actual = Bk4829::new(got);
+        was = next;
+    }
+}
