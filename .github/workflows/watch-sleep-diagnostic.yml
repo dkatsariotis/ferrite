@@ -19,6 +19,8 @@ jobs:
         run: cargo test -p ferrite-radio battery_save_wake_then_watch_repeatedly_hops_between_uhf_slots
       - name: Check Watch receive-order decisions after wake
         run: cargo test -p ferrite-radio watch_receive_order_after_battery_save_wake_matches_band_layout
+      - name: Install ARM ELF inspection tools
+        run: sudo apt-get update && sudo apt-get install -y binutils-arm-none-eabi
       - name: Build non-transmitting bring-up image (no device flashing)
         run: tools/mkbtf.sh bringup
       - name: Upload bring-up image for manual review
