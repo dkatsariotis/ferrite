@@ -30,5 +30,6 @@ jobs:
           path: |
             target/ferrite-bringup.btf
             target/ferrite-bringup.bin
+            target/ferrite-bringup.ffw
           if-no-files-found: error
           retention-days: 7
